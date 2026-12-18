@@ -180,18 +180,13 @@ rather than paid) are handled separately.
 
 # Specification
 
-This specification defines additions to `compact_formats.proto` and
+This specification describes the extensions in `compact_formats.proto` and
 `service.proto` (package `cash.z.wallet.sdk.rpc`) in `lightwallet-protocol`
-[^lightwallet-protocol]. Field numbers are assigned relative to
-`lightwallet-protocol` v0.6.0.
+v0.7.0 [^lightwallet-protocol].
 
 Servers supporting these extensions target ZIP 248 [^zip-0248] v7
 transactions with `nVersionGroupId = 0x8787A320` and the ZIP 273
-[^zip-0273] PQ transparent bundle layout. If a server maintains a
-persistent compact-block cache that was populated before PQ fields were
-extracted, the server MUST rebuild that cache before advertising
-`pqCompactSupport = true`, or else keep `pqCompactSupport = false` and
-reject `PQ_TRANSPARENT` requests.
+[^zip-0273] PQ transparent bundle layout.
 
 ## Capability Discovery
 
@@ -214,8 +209,7 @@ message LightdInfo {
   `CompactTx.pqVin` and `CompactTx.pqVout` for all v7 transactions in the
   served chain and mempool.
 * `lightwalletProtocolVersion` (field `18`) SHOULD report the version of
-  `lightwallet-protocol` served by the instance once a release containing
-  these extensions is tagged.
+  `lightwallet-protocol` served by the instance.
 * `chainName` (field `4`) SHOULD identify the served network (`"main"` for
   Mainnet, `"test"` for Testnet). Implementations serving Regtest commonly
   report `"test"` (matching Zebra, Zakura, and `service.proto`) or
@@ -225,10 +219,19 @@ message LightdInfo {
   consistent with its network. If `chainName` is `"test"`, the client MUST
   also confirm the network's genesis block hash (for example, by checking
   the `prevHash` of block 1) before sending any PQ lookup address.
-* Before trusting a `PQ_TRANSPARENT` compact scan as covering a block
-  range, a client MUST verify that `LightdInfo.pqCompactSupport` is `true`.
+* Before requesting `PQ_TRANSPARENT` or treating empty compact PQ fields
+  in `GetBlock` as evidence of absence, a client MUST verify that
+  `LightdInfo.pqCompactSupport` is `true`.
 * Before sending any PQ lookup address, a client MUST verify that
   `LightdInfo.pqTransparentSupport` is `true`.
+
+Before advertising `pqCompactSupport = true`, a server MUST be able to
+provide complete PQ data for every block it serves, including cached blocks.
+It MAY retain valid pre-NU8 entries, rebuild only affected heights, or
+extract PQ data on demand from the full block with the same hash. Missing
+data in a cache entry is not evidence that the block has no PQ transactions.
+If extraction fails, the server MUST fail any RPC requiring that data rather
+than return an incomplete block.
 
 ## Compact Block and Transaction Extensions
 
@@ -308,9 +311,9 @@ the explicit fee in `mValuePoolDeltas` under bundle type `5`, variant `0`.
   the sum of fees collected by the block rather than a fee paid by the
   coinbase transaction. The server MUST set `CompactTx.fee` to `0`.
 
-Because proto3 cannot distinguish an explicit zero fee from an unreported
-`uint32` fee, a client that requires the exact fee of a transaction SHOULD
-fetch and decode the full transaction via `GetTransaction`.
+A client MUST NOT infer from `CompactTx.fee = 0` alone that a transaction
+paid no fee. If the exact fee is needed in this case, the client SHOULD
+decode the full transaction (available via `GetTransaction`).
 
 ## Pool Selection and Compact Block RPCs
 
@@ -332,9 +335,11 @@ In consensus, PQ coins hold transparent value (ZIP 273 [^zip-0273]);
 separate chain value pool. `TRANSPARENT` MUST NOT select `pqVin` or
 `pqVout`, and `PQ_TRANSPARENT` MUST NOT select `vin` or `vout`.
 
-* `GetBlock` MUST return transaction data for all pools supported by the
-  server, including `vin` and `vout`, and `pqVin` and `pqVout` when
-  `pqCompactSupport` is `true`.
+* `GetBlock` MUST include legacy `vin` and `vout` regardless of
+  `pqCompactSupport`, in addition to shielded data. It MUST also include
+  `pqVin` and `pqVout` when `pqCompactSupport` is `true`. These rules apply
+  both by height and, where supported, by hash. As in `lightwallet-protocol`
+  [^lightwallet-protocol], `vin` omits the coinbase null outpoint.
 * For `GetBlockRange` and `GetMempoolTx`:
   * When `poolTypes` is empty, the server MUST return only shielded pools
     (`SAPLING`, `ORCHARD`, and `IRONWOOD`), omitting `vin`, `vout`,
@@ -564,6 +569,12 @@ alone cannot distinguish an unused receiver from a fully spent one.
   downloading legacy `scriptPubKey` outputs. Including `index = n + j` in
   `CompactPqTxOut` avoids forcing clients to download `vout` just to count
   legacy outputs.
+* **Retaining `CompactTx.fee`.** Field `3` is a proto3 `uint32` without
+  presence. A zero fee, an unreported fee, and a fee too large to encode
+  all read as zero. A presence-bearing `uint64` could distinguish these
+  cases, but would require a new field and agreement rules for clients
+  reading both fields. The v0.7.0 schema uses the full v7 transaction as
+  the source of the exact fee in ambiguous cases.
 * **Reusing existing transparent address RPCs.** Extending
   `GetTaddressTransactions`, `GetTaddressBalance`, and `GetAddressUtxos`
   with single-receiver ZIP 316 Revision 2 `tu` addresses avoids adding
@@ -598,9 +609,6 @@ status, covering:
 * Assign a new 300-series ZIP number linked from the ZIP 307 cleanup pull
   request (`zcash/zips#1202` [^zips-pr-1202]), rather than folding these
   extensions into ZIP 307 directly.
-* Wire `LightdInfo.pqCompactSupport` (field `20`, added in
-  `zcash/lightwallet-protocol#39` [^lwp-pr-39] and `v0.7.0-pq.1`) into
-  server implementations.
 * Coordinate mixed legacy and PQ pagination in `GetAddressUtxos` and
   `GetAddressUtxosStream` with draft `zcash/lightwallet-protocol#36`
   [^lwp-pr-36] (applying complete-height pagination once to the
@@ -610,19 +618,18 @@ status, covering:
 
 # Reference implementation
 
-* Protobuf schema: `zcash/lightwallet-protocol#39` [^lwp-pr-39] (`a6adce6`),
-  tagged in the `zcashlabs` fork as
-  <https://github.com/zcashlabs/lightwallet-protocol/releases/tag/v0.7.0-pq.1>
-  (`8be776d`)
-* `lightwalletd`: <https://github.com/zcashlabs/lightwalletd> (`71e29867`,
-  compact PQ and address-indexed PQ profiles)
-* `ztreamer`: <https://github.com/zcashlabs/ztreamer> (`4f541e86`,
-  address-indexed PQ profile)
-* `zinder`: <https://github.com/ZcashFoundation/zinder> (`d663d116`,
-  address-indexed PQ profile)
-* Wallet library integration:
-  <https://github.com/zakura-core/wallet-libraries/pull/471> (`8e368274`,
-  client address-indexed PQ discovery)
+These examples illustrate individual features; inclusion here does not
+imply conformance to every requirement of this ZIP.
+
+* `lightwallet-protocol` v0.7.0 [^lightwallet-protocol]: protobuf schema (MIT).
+* [lightwalletd v0.7.0](https://github.com/zcash/lightwalletd/releases/tag/v0.7.0):
+  compact and address-indexed PQ support, with cache migration at NU8 (MIT).
+* [ztreamer](https://github.com/zcashlabs/ztreamer/pull/449): opt-in
+  `--pq-compact-support` with on-demand extraction (MIT or Apache-2.0).
+* [Zinder](https://github.com/ZcashFoundation/zinder/pull/1337): compact
+  PQ support when the network schedule includes NU8 (MIT).
+* [Wallet library integration](https://github.com/zakura-core/wallet-libraries/pull/471):
+  address-indexed PQ discovery (MIT or Apache-2.0).
 
 
 # References
@@ -633,9 +640,9 @@ status, covering:
 
 [^zip-0248]: [ZIP 248: Extensible Transaction Format](zip-0248.rst)
 
-[^zip-0273]: [ZIP 273: Post-Quantum Transparent Protocol (Draft PR #1518)](https://github.com/zcash/zips/pull/1518)
+[^zip-0273]: [ZIP 273: Post-Quantum Transparent Protocol](zip-0273.md)
 
-[^zip-0274]: [ZIP 274: Bonsai: A Post-Quantum Transparent Signature Scheme (Draft PR #1520)](https://github.com/zcash/zips/pull/1520)
+[^zip-0274]: [ZIP 274: Bonsai: A Post-Quantum Transparent Signature Scheme](zip-0274.md)
 
 [^zip-0280]: [ZIP 280: Deployment of the NU8 Network Upgrade](zip-0280.md)
 
@@ -643,14 +650,12 @@ status, covering:
 
 [^zip-0316]: [ZIP 316: Unified Addresses and Unified Viewing Keys](zip-0316.rst)
 
-[^zip-0333]: [ZIP 333: Post-Quantum Transparent Key and Address Derivation (Draft PR #1521)](https://github.com/zcash/zips/pull/1521)
+[^zip-0333]: [ZIP 333: Post-Quantum Transparent Key and Address Derivation](zip-0333.md)
 
 [^zip-2002]: [ZIP 2002: Explicit Fees](zip-2002.rst)
 
 [^zips-pr-1202]: [zcash/zips PR #1202: Update out-of-date light client protocol definition (ZIP 307)](https://github.com/zcash/zips/pull/1202)
 
-[^lightwallet-protocol]: [Zcash Light Client Protocol (lightwallet-protocol)](https://github.com/zcash/lightwallet-protocol)
+[^lightwallet-protocol]: [Zcash Light Client Protocol v0.7.0: protobuf definitions](https://github.com/zcash/lightwallet-protocol/tree/v0.7.0/walletrpc)
 
 [^lwp-pr-36]: [lightwallet-protocol PR #36: Document GetAddressUtxos paging: end pages on a complete height](https://github.com/zcash/lightwallet-protocol/pull/36)
-
-[^lwp-pr-39]: [lightwallet-protocol PR #39: Add post-quantum transparent compact fields, capability bit, and PQ addresses](https://github.com/zcash/lightwallet-protocol/pull/39)
