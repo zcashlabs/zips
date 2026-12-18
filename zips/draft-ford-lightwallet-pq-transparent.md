@@ -201,9 +201,12 @@ message LightdInfo {
 ```
 
 * A server MUST set `pqTransparentSupport` (field `19`) to `true` if and
-  only if its transparent address RPCs accept valid PQ lookup addresses for
-  the active network and populate `GetAddressUtxosReply.pq` (field `7`) for
-  PQ coins.
+  only if all six transparent address RPCs support at least format `0`,
+  scheme `1` (Bonsai [^zip-0274]) on the active network. This requires
+  indexed receipts and spends, balances, and UTXOs with
+  `GetAddressUtxosReply.pq` (field `7`), whether served locally or by a
+  backing node. Parsing an address alone does not suffice. This flag does
+  not imply support for any other scheme or certify the index height.
 * A server MUST set `pqCompactSupport` (field `20`) to `true` if and only
   if `GetBlock`, `GetBlockRange`, and `GetMempoolTx` extract and serve
   `CompactTx.pqVin` and `CompactTx.pqVout` for all v7 transactions in the
@@ -390,7 +393,8 @@ addresses in addition to legacy t-addresses (`t1`/`t3` on Mainnet,
 * `GetAddressUtxosStream`
 
 All six transparent address RPCs operate on mined transactions only and
-exclude mempool transactions.
+exclude mempool transactions. Clients SHOULD send canonical PQ lookup
+addresses to avoid disclosing metadata.
 
 For a PQ lookup address, `GetTaddressTransactions` and `GetTaddressTxids`
 MUST return, once each, every mined transaction in the requested block
@@ -441,33 +445,29 @@ following rules:
    * Any other MUST-understand Metadata Item (typecodes `0xE2` through
      `0xFC` inclusive) MUST cause the address to be rejected.
 
-### Unknown Format-0 Schemes
+### Scheme Coverage
 
 Under ZIP 273 [^zip-0273], a Revision 2 receiver with typecode `0x04` and
-an unrecognized `scheme` byte is syntactically valid. A server MUST parse
-any syntactically valid 1-byte `scheme` and match the exact
-`(format = 0, scheme, commitment)` tuple. If the server's index covers that
-scheme, it MUST return the matching result (which may be empty); if the
-server does not index that scheme, it MUST fail with gRPC status
-`UNIMPLEMENTED`. Servers MUST NOT return `INVALID_ARGUMENT` solely because
-a format-0 `scheme` byte is unrecognized.
+an unrecognized `scheme` byte is syntactically valid. Servers MUST accept
+any byte as the scheme when parsing and MUST match the exact
+`(format = 0, scheme, commitment)` tuple when querying the index. Support
+for additional format-0 schemes is optional. The v0.7.0 schema has no
+list of supported schemes; clients MUST handle `UNIMPLEMENTED` for an
+additional scheme even when `pqTransparentSupport` is `true`.
 
-### Error Precedence
+### Address Errors
 
-* For unary and server-streaming RPCs, a server MUST validate syntax and
-  active-network membership of all supplied address strings before checking
-  `pqTransparentSupport`. Any malformed, over-length, multi-receiver, or
-  wrong-network address (alone or alongside valid addresses) MUST fail with
-  gRPC status `INVALID_ARGUMENT`.
-* For client-streamed `GetTaddressBalanceStream`, a server MUST validate
-  each address as it arrives (failing immediately with `INVALID_ARGUMENT`
-  on any invalid or wrong-network address), and defer any `UNIMPLEMENTED`
-  response for `pqTransparentSupport == false` until client half-close.
-* If all supplied addresses are valid for the active network, at least one
-  is a PQ lookup address, and `pqTransparentSupport` is `false`, a server
-  implementing this specification MUST fail with gRPC status
-  `UNIMPLEMENTED`. (For example, Go `lightwalletd` v0.6.x returns
-  `INVALID_ARGUMENT` because its parser accepts only legacy t-addresses.)
+* A malformed, over-length, multi-receiver, or wrong-network lookup address
+  MUST cause the RPC to fail with gRPC status `INVALID_ARGUMENT`.
+* A valid PQ lookup address MUST cause the RPC to fail with `UNIMPLEMENTED`
+  if `pqTransparentSupport` is `false` or the scheme is not indexed.
+  An unrecognized scheme alone MUST NOT cause `INVALID_ARGUMENT`.
+* If both errors occur in one request, either status is permitted. A server
+  MAY fail as soon as it detects either error, including before client
+  half-close in `GetTaddressBalanceStream`. It MUST NOT succeed unless
+  it has validated and included all requested addresses. In particular,
+  omitting an unsupported receiver from a balance or returning an empty
+  stream for it with status `OK` is forbidden.
 
 ### Canonicalization and Deduplication
 
@@ -529,6 +529,19 @@ defaults on the wire, clients MUST identify PQ coins by checking message
 presence of `GetAddressUtxosReply.pq` (with empty `script`), and MUST NOT
 test `pq.format != 0`.
 
+In both `GetAddressUtxos` and `GetAddressUtxosStream`, a client MUST
+reject an inconsistent response and MUST NOT credit coins from it.
+In particular, it MUST check that:
+
+* `txid` is 32 bytes, `index` is nonnegative, and `valueZat` is between
+  zero and $\mathsf{MAX\_MONEY}$ ($2.1 \times 10^{15}$ zatoshis), inclusive.
+* `address` identifies a requested receiver on the active network.
+  A legacy address has no `pq` and has the corresponding `scriptPubKey`.
+  A PQ address has `pq` and an empty `script`.
+* `pq.format` and `pq.scheme` are each in $[0, 255]$ before conversion to
+  bytes. For a ZIP 273 lookup, `format` is `0`, `commitment` is exactly
+  32 bytes, and `address` is the canonical encoding of that tuple.
+
 ## Client Synchronization
 
 A wallet tracking PQ transparent funds MAY use either discovery path:
@@ -579,8 +592,12 @@ alone cannot distinguish an unused receiver from a fully spent one.
   `GetTaddressTransactions`, `GetTaddressBalance`, and `GetAddressUtxos`
   with single-receiver ZIP 316 Revision 2 `tu` addresses avoids adding
   parallel PQ-only history RPCs and reuses an address encoding that wallet
-  libraries already implement. Capping lookup strings at 256 characters
-  bounds `F4Jumble` CPU and memory cost on untrusted gRPC inputs.
+  libraries already implement. Requiring canonical input would exclude
+  uppercase and metadata-bearing addresses accepted by v0.7.0. Expiry
+  governs new payments, not discovery of past payments. Canonical replies
+  and deduplication by receiver give those aliases one identity. Capping
+  lookup strings at 256 characters bounds `F4Jumble` CPU and memory cost
+  on untrusted gRPC inputs.
 * **`PqOutputData` as a sub-message on `GetAddressUtxosReply`.** Placing
   `format`, `scheme`, and `commitment` inside a dedicated message field
   (`pq = 7`) leaves `script` unambiguous for legacy P2PKH/P2SH outputs and
@@ -599,8 +616,8 @@ status, covering:
   `pqVin` empty).
 * PQ lookup address alias deduplication (uppercase, lowercase, and with
   Address Expiry metadata).
-* Error precedence (`INVALID_ARGUMENT` over `UNIMPLEMENTED`) with valid PQ
-  and malformed addresses in both orders, including client-streamed
+* Address errors with unsupported PQ and malformed addresses in both
+  orders, including client-streamed
   `GetTaddressBalanceStream`.
 
 
