@@ -180,18 +180,13 @@ rather than paid) are handled separately.
 
 # Specification
 
-This specification defines additions to `compact_formats.proto` and
+This specification describes the extensions in `compact_formats.proto` and
 `service.proto` (package `cash.z.wallet.sdk.rpc`) in `lightwallet-protocol`
-[^lightwallet-protocol]. Field numbers are assigned relative to
-`lightwallet-protocol` v0.6.0.
+v0.7.0 [^lightwallet-protocol].
 
 Servers supporting these extensions target ZIP 248 [^zip-0248] v7
 transactions with `nVersionGroupId = 0x8787A320` and the ZIP 273
-[^zip-0273] PQ transparent bundle layout. If a server maintains a
-persistent compact-block cache that was populated before PQ fields were
-extracted, the server MUST rebuild that cache before advertising
-`pqCompactSupport = true`, or else keep `pqCompactSupport = false` and
-reject `PQ_TRANSPARENT` requests.
+[^zip-0273] PQ transparent bundle layout.
 
 ## Capability Discovery
 
@@ -206,16 +201,18 @@ message LightdInfo {
 ```
 
 * A server MUST set `pqTransparentSupport` (field `19`) to `true` if and
-  only if its transparent address RPCs accept valid PQ lookup addresses for
-  the active network and populate `GetAddressUtxosReply.pq` (field `7`) for
-  PQ coins.
+  only if all six transparent address RPCs support at least format `0`,
+  scheme `1` (Bonsai [^zip-0274]) on the active network. This requires
+  indexed receipts and spends, balances, and UTXOs with
+  `GetAddressUtxosReply.pq` (field `7`), whether served locally or by a
+  backing node. Parsing an address alone does not suffice. This flag does
+  not imply support for any other scheme or certify the index height.
 * A server MUST set `pqCompactSupport` (field `20`) to `true` if and only
   if `GetBlock`, `GetBlockRange`, and `GetMempoolTx` extract and serve
   `CompactTx.pqVin` and `CompactTx.pqVout` for all v7 transactions in the
   served chain and mempool.
 * `lightwalletProtocolVersion` (field `18`) SHOULD report the version of
-  `lightwallet-protocol` served by the instance once a release containing
-  these extensions is tagged.
+  `lightwallet-protocol` served by the instance.
 * `chainName` (field `4`) SHOULD identify the served network (`"main"` for
   Mainnet, `"test"` for Testnet). Implementations serving Regtest commonly
   report `"test"` (matching Zebra, Zakura, and `service.proto`) or
@@ -225,10 +222,19 @@ message LightdInfo {
   consistent with its network. If `chainName` is `"test"`, the client MUST
   also confirm the network's genesis block hash (for example, by checking
   the `prevHash` of block 1) before sending any PQ lookup address.
-* Before trusting a `PQ_TRANSPARENT` compact scan as covering a block
-  range, a client MUST verify that `LightdInfo.pqCompactSupport` is `true`.
+* Before requesting `PQ_TRANSPARENT` or treating empty compact PQ fields
+  in `GetBlock` as evidence of absence, a client MUST verify that
+  `LightdInfo.pqCompactSupport` is `true`.
 * Before sending any PQ lookup address, a client MUST verify that
   `LightdInfo.pqTransparentSupport` is `true`.
+
+Before advertising `pqCompactSupport = true`, a server MUST be able to
+provide complete PQ data for every block it serves, including cached blocks.
+It MAY retain valid pre-NU8 entries, rebuild only affected heights, or
+extract PQ data on demand from the full block with the same hash. Missing
+data in a cache entry is not evidence that the block has no PQ transactions.
+If extraction fails, the server MUST fail any RPC requiring that data rather
+than return an incomplete block.
 
 ## Compact Block and Transaction Extensions
 
@@ -308,9 +314,9 @@ the explicit fee in `mValuePoolDeltas` under bundle type `5`, variant `0`.
   the sum of fees collected by the block rather than a fee paid by the
   coinbase transaction. The server MUST set `CompactTx.fee` to `0`.
 
-Because proto3 cannot distinguish an explicit zero fee from an unreported
-`uint32` fee, a client that requires the exact fee of a transaction SHOULD
-fetch and decode the full transaction via `GetTransaction`.
+A client MUST NOT infer from `CompactTx.fee = 0` alone that a transaction
+paid no fee. If the exact fee is needed in this case, the client SHOULD
+decode the full transaction (available via `GetTransaction`).
 
 ## Pool Selection and Compact Block RPCs
 
@@ -332,9 +338,11 @@ In consensus, PQ coins hold transparent value (ZIP 273 [^zip-0273]);
 separate chain value pool. `TRANSPARENT` MUST NOT select `pqVin` or
 `pqVout`, and `PQ_TRANSPARENT` MUST NOT select `vin` or `vout`.
 
-* `GetBlock` MUST return transaction data for all pools supported by the
-  server, including `vin` and `vout`, and `pqVin` and `pqVout` when
-  `pqCompactSupport` is `true`.
+* `GetBlock` MUST include legacy `vin` and `vout` regardless of
+  `pqCompactSupport`, in addition to shielded data. It MUST also include
+  `pqVin` and `pqVout` when `pqCompactSupport` is `true`. These rules apply
+  both by height and, where supported, by hash. As in `lightwallet-protocol`
+  [^lightwallet-protocol], `vin` omits the coinbase null outpoint.
 * For `GetBlockRange` and `GetMempoolTx`:
   * When `poolTypes` is empty, the server MUST return only shielded pools
     (`SAPLING`, `ORCHARD`, and `IRONWOOD`), omitting `vin`, `vout`,
@@ -385,19 +393,53 @@ addresses in addition to legacy t-addresses (`t1`/`t3` on Mainnet,
 * `GetAddressUtxosStream`
 
 All six transparent address RPCs operate on mined transactions only and
-exclude mempool transactions.
-
-For a PQ lookup address, `GetTaddressTransactions` and `GetTaddressTxids`
-MUST return, once each, every mined transaction in the requested block
-range that creates an output to the receiver or spends an output previously
-created to it, even when the creating transaction is outside the requested
-range. A server that cannot return a complete answer for the requested
-range MUST fail rather than return a partial result.
+exclude mempool transactions. Clients SHOULD send canonical PQ lookup
+addresses to avoid disclosing metadata.
 
 Multi-address requests (`AddressList`, `GetTaddressBalanceStream`, and
 `GetAddressUtxosArg`) MAY mix legacy t-addresses and PQ lookup addresses in
 one call. Servers MUST return the combined balance or union of UTXOs across
 all supplied addresses.
+
+### Mined PQ History
+
+For a PQ lookup address, `GetTaddressTransactions` and `GetTaddressTxids`
+both stream complete `RawTransaction` messages. The following rules apply
+to both RPCs.
+
+* The client MUST specify `range.start` and use heights, not hashes.
+  Let $S$ be `range.start.height`. A nonzero `range.end.height` selects
+  exactly that height $H$. If `range.end` is absent or its height is zero,
+  the server MUST select $H$ once, at the tip of its best chain when it
+  begins the lookup. It MUST NOT follow a moving tip or substitute a
+  lagging address index's tip.
+* The range is inclusive. The server MUST reject an explicit $S > H$ with
+  `INVALID_ARGUMENT`. It MUST NOT swap, clamp, or truncate either bound.
+  If $S$ exceeds a tip selected by default, the range is empty and the
+  server MUST NOT return transactions from the tip.
+* The server MUST return exactly once each transaction mined in $[S, H]$
+  that creates an output to the receiver or spends an output created to
+  it, including spends of outputs created before $S$. A transaction that
+  matches multiple times still produces one message. Each message MUST
+  contain the matching transaction's bytes and its mined height on that
+  chain, never a mempool or side-chain sentinel.
+
+The server MUST bind the lookup to the identity of the best-chain block
+at $H$ when it starts the index read. Before completing with gRPC status
+`OK`, it MUST establish that the block is still on the best chain, that
+its address index covers the entire range through that block, and
+that the index lookup and all transaction reads refer to one coherent
+best-chain history through that block. This applies even when the lookup
+returns no transaction IDs. A backend guarantee binding those reads to
+the indexed chain can establish coverage; checking the heights of returned
+transactions alone cannot.
+
+If the requested end is unavailable, the index falls short of $H$ or has
+gaps in the range, or a reorganization invalidates the end block or any read, the
+server MUST fail the RPC with a non-`OK` status, even if it has already
+sent messages. The same applies if a transaction is missing or no longer
+mined in the range. An extension or reorganization strictly above $H$
+does not by itself invalidate the result.
 
 ### Parsing and Validation
 
@@ -436,33 +478,29 @@ following rules:
    * Any other MUST-understand Metadata Item (typecodes `0xE2` through
      `0xFC` inclusive) MUST cause the address to be rejected.
 
-### Unknown Format-0 Schemes
+### Scheme Coverage
 
 Under ZIP 273 [^zip-0273], a Revision 2 receiver with typecode `0x04` and
-an unrecognized `scheme` byte is syntactically valid. A server MUST parse
-any syntactically valid 1-byte `scheme` and match the exact
-`(format = 0, scheme, commitment)` tuple. If the server's index covers that
-scheme, it MUST return the matching result (which may be empty); if the
-server does not index that scheme, it MUST fail with gRPC status
-`UNIMPLEMENTED`. Servers MUST NOT return `INVALID_ARGUMENT` solely because
-a format-0 `scheme` byte is unrecognized.
+an unrecognized `scheme` byte is syntactically valid. Servers MUST accept
+any byte as the scheme when parsing and MUST match the exact
+`(format = 0, scheme, commitment)` tuple when querying the index. Support
+for additional format-0 schemes is optional. The v0.7.0 schema has no
+list of supported schemes; clients MUST handle `UNIMPLEMENTED` for an
+additional scheme even when `pqTransparentSupport` is `true`.
 
-### Error Precedence
+### Address Errors
 
-* For unary and server-streaming RPCs, a server MUST validate syntax and
-  active-network membership of all supplied address strings before checking
-  `pqTransparentSupport`. Any malformed, over-length, multi-receiver, or
-  wrong-network address (alone or alongside valid addresses) MUST fail with
-  gRPC status `INVALID_ARGUMENT`.
-* For client-streamed `GetTaddressBalanceStream`, a server MUST validate
-  each address as it arrives (failing immediately with `INVALID_ARGUMENT`
-  on any invalid or wrong-network address), and defer any `UNIMPLEMENTED`
-  response for `pqTransparentSupport == false` until client half-close.
-* If all supplied addresses are valid for the active network, at least one
-  is a PQ lookup address, and `pqTransparentSupport` is `false`, a server
-  implementing this specification MUST fail with gRPC status
-  `UNIMPLEMENTED`. (For example, Go `lightwalletd` v0.6.x returns
-  `INVALID_ARGUMENT` because its parser accepts only legacy t-addresses.)
+* A malformed, over-length, multi-receiver, or wrong-network lookup address
+  MUST cause the RPC to fail with gRPC status `INVALID_ARGUMENT`.
+* A valid PQ lookup address MUST cause the RPC to fail with `UNIMPLEMENTED`
+  if `pqTransparentSupport` is `false` or the scheme is not indexed.
+  An unrecognized scheme alone MUST NOT cause `INVALID_ARGUMENT`.
+* If both errors occur in one request, either status is permitted. A server
+  MAY fail as soon as it detects either error, including before client
+  half-close in `GetTaddressBalanceStream`. It MUST NOT succeed unless
+  it has validated and included all requested addresses. In particular,
+  omitting an unsupported receiver from a balance or returning an empty
+  stream for it with status `OK` is forbidden.
 
 ### Canonicalization and Deduplication
 
@@ -524,27 +562,67 @@ defaults on the wire, clients MUST identify PQ coins by checking message
 presence of `GetAddressUtxosReply.pq` (with empty `script`), and MUST NOT
 test `pq.format != 0`.
 
+In both `GetAddressUtxos` and `GetAddressUtxosStream`, a client MUST
+reject an inconsistent response and MUST NOT credit coins from it.
+In particular, it MUST check that:
+
+* `txid` is 32 bytes, `index` is nonnegative, and `valueZat` is between
+  zero and $\mathsf{MAX\_MONEY}$ ($2.1 \times 10^{15}$ zatoshis), inclusive.
+* `address` identifies a requested receiver on the active network.
+  A legacy address has no `pq` and has the corresponding `scriptPubKey`.
+  A PQ address has `pq` and an empty `script`.
+* `pq.format` and `pq.scheme` are each in $[0, 255]$ before conversion to
+  bytes. For a ZIP 273 lookup, `format` is `0`, `commitment` is exactly
+  32 bytes, and `address` is the canonical encoding of that tuple.
+
 ## Client Synchronization
 
-A wallet tracking PQ transparent funds MAY use either discovery path:
+Discovery coverage records which receivers a wallet has checked for
+receipts and spends over a range of mined blocks on a particular chain.
+To establish coverage, a client MUST select an end height $H$ and the
+intended block hash at $H$ before the pass, and use one of these paths:
 
-* Request `PoolType.PQ_TRANSPARENT` in `GetBlockRange` (and optionally
-  `GetMempoolTx`) after confirming `LightdInfo.pqCompactSupport == true`,
-  match `CompactPqTxOut.(format, scheme, commitment)` against its watched
-  receivers (ZIP 333 [^zip-0333]), and match spends via `CompactTx.pqVin`
-  against tracked `(txid, index)` outpoints.
-* Call `GetTaddressTransactions` (and optionally `GetAddressUtxos` or
-  `GetAddressUtxosStream`) with canonical PQ lookup addresses after
-  confirming `LightdInfo.pqTransparentSupport == true`, parsing returned v7
-  transactions to record both receipts and spends.
+* **Compact scan.** With `pqCompactSupport = true`, request
+  `PQ_TRANSPARENT` in `GetBlockRange`. Check that the stream contains
+  every requested height, including blocks with no matches, in the
+  requested order, and verify chain continuity through the intended block
+  (for example, using `hash` and `prevHash`). Match
+  `(format, scheme, commitment)` in `pqVout` against watched receivers
+  and `pqVin` against tracked `(txid, index)` outpoints.
+* **Bounded history.** With `pqTransparentSupport = true`, query
+  `GetTaddressTransactions` or `GetTaddressTxids` for each receiver with
+  an explicit nonzero end height $H$. Check that every transaction is
+  mined in the requested range and parse it to identify receipts and
+  spends. An omitted or zero end does not tell the client which tip the
+  server selected.
 
-In either path, a client SHOULD pin one end height and block hash for all
-receiver reads in a pass, stage receipts and spends independently of
-response order, confirm that the block hash at that height has not changed
-before recording coverage, and rewind coverage affected by a later
-reorganization. Under ZIP 333 [^zip-0333], a receiver window advances on a
-settled receipt even if that output is later spent, so an empty UTXO set
-alone cannot distinguish an unused receiver from a fully spent one.
+The client MUST account for receipts and spends independently of response
+order, including spends of previously tracked outputs. Before recording
+coverage it MUST receive final `OK` for every contributing RPC and
+confirm that the server's block at $H$ still has the intended hash (for
+example, with `GetBlock` by height). A failed stream, even after rows,
+or a missing or mismatched end-block identity MUST NOT establish coverage.
+An empty history stream with final `OK` is subject to the same chain
+check. The client MUST rewind affected coverage and wallet state on a
+later reorganization. These checks rely on the server's completeness
+guarantee; they do not prove that a malicious server included every match.
+
+Balance and UTXO RPCs are live observations of mined state. They have no
+as-of selector or response block identity; `startHeight` filters by
+creation height. A spend at $H + 1$ can change either result without
+changing the hash at $H$. Clients MUST NOT use these observations to
+establish discovery coverage, infer that a receiver was never used, or
+reconstruct a snapshot at $H$ merely by rechecking that hash.
+
+Under the initial restrictions of ZIP 333 [^zip-0333], a full wallet
+MUST watch external index 0. The external window is fixed at $[0, 1)$,
+there is no internal window, and settlement MUST NOT advance the window.
+On upgrade, wallets MUST continue watching known previously issued
+receivers. The exception for seed recovery of earlier accounts is
+specified in ZIP 333, “Deployment”: wallets supporting that recovery MUST
+apply the external sliding window with $W = 1$, recompute it for each
+settled payment (even if later spent), and watch every receiver below the
+resulting window end.
 
 
 # Rationale
@@ -564,12 +642,22 @@ alone cannot distinguish an unused receiver from a fully spent one.
   downloading legacy `scriptPubKey` outputs. Including `index = n + j` in
   `CompactPqTxOut` avoids forcing clients to download `vout` just to count
   legacy outputs.
+* **Retaining `CompactTx.fee`.** Field `3` is a proto3 `uint32` without
+  presence. A zero fee, an unreported fee, and a fee too large to encode
+  all read as zero. A presence-bearing `uint64` could distinguish these
+  cases, but would require a new field and agreement rules for clients
+  reading both fields. The v0.7.0 schema uses the full v7 transaction as
+  the source of the exact fee in ambiguous cases.
 * **Reusing existing transparent address RPCs.** Extending
   `GetTaddressTransactions`, `GetTaddressBalance`, and `GetAddressUtxos`
   with single-receiver ZIP 316 Revision 2 `tu` addresses avoids adding
   parallel PQ-only history RPCs and reuses an address encoding that wallet
-  libraries already implement. Capping lookup strings at 256 characters
-  bounds `F4Jumble` CPU and memory cost on untrusted gRPC inputs.
+  libraries already implement. Requiring canonical input would exclude
+  uppercase and metadata-bearing addresses accepted by v0.7.0. Expiry
+  governs new payments, not discovery of past payments. Canonical replies
+  and deduplication by receiver give those aliases one identity. Capping
+  lookup strings at 256 characters bounds `F4Jumble` CPU and memory cost
+  on untrusted gRPC inputs.
 * **`PqOutputData` as a sub-message on `GetAddressUtxosReply`.** Placing
   `format`, `scheme`, and `commitment` inside a dedicated message field
   (`pq = 7`) leaves `script` unambiguous for legacy P2PKH/P2SH outputs and
@@ -578,19 +666,110 @@ alone cannot distinguish an unused receiver from a fully spent one.
 
 # Test vectors
 
-Interoperability test vectors are planned before this ZIP moves to Proposed
-status, covering:
+## Receiver and transactions
 
-* A v7 transaction with mixed legacy and PQ outputs followed by a spend of
-  the PQ output, checked with `vout` filtered out (`poolTypes = [PQ_TRANSPARENT]`).
-* A spend-only v7 mempool entry spending a PQ coin.
-* A v7 coinbase transaction with a PQ output (`CompactTx.fee = 0`,
-  `pqVin` empty).
-* PQ lookup address alias deduplication (uppercase, lowercase, and with
-  Address Expiry metadata).
-* Error precedence (`INVALID_ARGUMENT` over `UNIMPLEMENTED`) with valid PQ
-  and malformed addresses in both orders, including client-streamed
-  `GetTaddressBalanceStream`.
+Use the 100 ZEC output from the worked example in ZIP 273 [^zip-0273].
+Its format is `0`, scheme is `1`, value is `10000000000` zatoshis, and
+commitment in hexadecimal is:
+
+```
+17dd8d3d7131697cd5ed50ee385fa59086385a1ae1297a4c4f90edd7b0608ac2
+```
+
+The following Mainnet strings are, in order, the canonical address `A`,
+an alias `B` with Address Expiry Height 1 (item bytes `e0 04 01000000`),
+and a distinct receiver `C` with the same commitment but scheme `255`:
+
+```
+tu1xutrwp58eyuhxztt0ek2vhlpna77cnrwuapna83lrhsmxcfrs58zzy89t2sk0c0d2t2est09d8neuh864u0adx2g
+tu1spvls8weghwmln9qn7j5wfum72w7ptww40wwgvfrt02gwlj6kh8x9n4mlyywf9zd3q0uh9uaqg4hejn9fatwuvpmr54qaqzult
+tu1m35t0v5fz7vsu0tzlcd0mgfh6y44lfxf86xey96lm2tsaj9d5qlrnvq2mtc4y2gdhs9z4ufpupckn7ezev93nsen
+```
+
+In a mock chain after NU8, let `T` be a non-coinbase v7 transaction
+mined at $H$ with one legacy input, two legacy outputs, and just this PQ
+output. Use the 32 successive bytes `00` through `1f` in protocol order
+as its synthetic txid. Let `U` spend this output with no PQ outputs,
+first in the mempool and then mined at $H + 1$. There are no other
+matches for `A`. Unless specified, both capabilities are enabled.
+
+## Compact projection and fees
+
+With `poolTypes = [PQ_TRANSPARENT]`, `T` has empty `vin` and `vout` and
+one `pqVout` with `index = 2`. The spend-only match `U` appears even
+in `GetMempoolTx` with no exclusions. Example protobuf encodings of
+`T.pqVout[0]` (`CompactPqTxOut`) and `U.pqVin[0]` (`CompactTxIn`),
+respectively, without enclosing field tags or lengths:
+
+```
+08 80c8afa025 1801 2220 17dd8d3d7131697cd5ed50ee385fa59086385a1ae1297a4c4f90edd7b0608ac2 2802
+0a20 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f 1002
+```
+
+* Unary `GetBlock` at $H$ includes the legacy input and both legacy
+  outputs with compact PQ support on or off. With support on it also
+  includes the PQ output at index 2. A cached block missing that output
+  requires repair or supplementation before it can satisfy this request.
+* In `GetBlockRange` and `GetMempoolTx`, an empty filter returns neither
+  legacy nor PQ transparent fields. With compact PQ support off, selecting
+  `PQ_TRANSPARENT` gives `UNIMPLEMENTED` even for a range with no matches.
+* For non-coinbase v7 fee deltas absent, `-4294967295`, and `-4294967296`,
+  expect `fee` values `0`, `4294967295`, and `0`, respectively. A mempool
+  transaction with `index = 0` and delta `-50000` reports `50000`. A v7
+  coinbase with delta `50000` and one PQ output reports `0`, has empty
+  `pqVin`, and retains the output when PQ data is selected.
+
+## Address queries and live state
+
+* At tip $H$, with `U` still unmined, request `A`, its uppercase spelling,
+  and `B` together. Both balance methods return `10000000000`. Both UTXO
+  methods with no limits return one row for `(T, 2)` at $H$, address `A`,
+  `valueZat = 10000000000`, empty `script`, and the receiver above in `pq`.
+  Omitting the zero-valued `format` scalar is valid.
+* Vary one field at a time: omit `pq`, set `script` to byte `51`, set
+  `format` or `scheme` to `256`, shorten the commitment to 31 bytes,
+  substitute `C` for `A`, set `index` to `-1`, or set `valueZat` to `-1`
+  or `2100000000000001`. Each response is rejected without credit.
+* With only Bonsai indexed, `C` yields `UNIMPLEMENTED`. With address
+  support off, `A` yields `UNIMPLEMENTED`. Changing only the first letter
+  of `A` to uppercase yields `INVALID_ARGUMENT` in either configuration.
+  Combining the malformed string and an unsupported address in either
+  order, including in `GetTaddressBalanceStream`, gives either error,
+  never a successful partial balance.
+* Mine `U` between the balance and UTXO calls. The balance read at $H$
+  remains `10000000000` in the first reply but the UTXO list at $H + 1$
+  is empty. The hash at $H$ is unchanged. Neither call establishes
+  coverage; history through $H$ still contains `T`.
+
+## History and discovery
+
+Run each history case with both `GetTaddressTransactions` and
+`GetTaddressTxids` for `A`. Successful results below include final `OK`;
+each failure requires non-`OK` and establishes no coverage.
+
+* With `U` mined, $[H, H]$ returns only `T`, and $[H + 1, H + 1]$ only
+  `U`, even if the index lists its ID twice. $[H, H + 1]$ returns both.
+  Processing the spend first gives the same final state: one receipt,
+  now spent. $[H - 1, H - 1]$ succeeds with no messages.
+* At tip $H$, both $[H - 5, H + 2]$ and $[H + 1, H + 2]$ fail. An
+  explicit $[H + 1, H]$ gives `INVALID_ARGUMENT`. With start $H$ and
+  end omitted or zero, select $H$ once: mining `U` during the read does
+  not add it to the result.
+* At tip $H$ with the index only through $H - 1$, a lookup starting at
+  $H - 1$ and ending at $H$, zero, or an omitted end fails even if the
+  index reports no matches.
+* Start on a branch without `T`, obtain an empty ID list through $H$,
+  then replace the end block with the one containing `T` before completion.
+  The lookup fails. Likewise, after sending `T` for $[H, H + 1]$, losing
+  `U` to a reorganization fails the stream; the client cannot use the
+  delivered prefix as coverage.
+* After final `OK`, change the hash at the selected end before the
+  client's check. Even a successful empty history establishes no coverage.
+  For a compact scan, dropping a height with no matches likewise prevents
+  coverage even with final `OK`.
+* Once `T` settles, the initial ZIP 333 external window remains $[0, 1)$.
+  In the earlier-account recovery case with `A` at external index 0,
+  the settled receipt triggers a search of index 1 even though `U` spent it.
 
 
 # Open questions
@@ -598,9 +777,6 @@ status, covering:
 * Assign a new 300-series ZIP number linked from the ZIP 307 cleanup pull
   request (`zcash/zips#1202` [^zips-pr-1202]), rather than folding these
   extensions into ZIP 307 directly.
-* Wire `LightdInfo.pqCompactSupport` (field `20`, added in
-  `zcash/lightwallet-protocol#39` [^lwp-pr-39] and `v0.7.0-pq.1`) into
-  server implementations.
 * Coordinate mixed legacy and PQ pagination in `GetAddressUtxos` and
   `GetAddressUtxosStream` with draft `zcash/lightwallet-protocol#36`
   [^lwp-pr-36] (applying complete-height pagination once to the
@@ -610,19 +786,18 @@ status, covering:
 
 # Reference implementation
 
-* Protobuf schema: `zcash/lightwallet-protocol#39` [^lwp-pr-39] (`a6adce6`),
-  tagged in the `zcashlabs` fork as
-  <https://github.com/zcashlabs/lightwallet-protocol/releases/tag/v0.7.0-pq.1>
-  (`8be776d`)
-* `lightwalletd`: <https://github.com/zcashlabs/lightwalletd> (`71e29867`,
-  compact PQ and address-indexed PQ profiles)
-* `ztreamer`: <https://github.com/zcashlabs/ztreamer> (`4f541e86`,
-  address-indexed PQ profile)
-* `zinder`: <https://github.com/ZcashFoundation/zinder> (`d663d116`,
-  address-indexed PQ profile)
-* Wallet library integration:
-  <https://github.com/zakura-core/wallet-libraries/pull/471> (`8e368274`,
-  client address-indexed PQ discovery)
+These examples illustrate individual features; inclusion here does not
+imply conformance to every requirement of this ZIP.
+
+* `lightwallet-protocol` v0.7.0 [^lightwallet-protocol]: protobuf schema (MIT).
+* [lightwalletd v0.7.0](https://github.com/zcash/lightwalletd/releases/tag/v0.7.0):
+  compact and address-indexed PQ support, with cache migration at NU8 (MIT).
+* [ztreamer](https://github.com/zcashlabs/ztreamer/pull/449): opt-in
+  `--pq-compact-support` with on-demand extraction (MIT or Apache-2.0).
+* [Zinder](https://github.com/ZcashFoundation/zinder/pull/1337): compact
+  PQ support when the network schedule includes NU8 (MIT).
+* [Wallet library integration](https://github.com/zakura-core/wallet-libraries/pull/471):
+  address-indexed PQ discovery (MIT or Apache-2.0).
 
 
 # References
@@ -633,9 +808,9 @@ status, covering:
 
 [^zip-0248]: [ZIP 248: Extensible Transaction Format](zip-0248.rst)
 
-[^zip-0273]: [ZIP 273: Post-Quantum Transparent Protocol (Draft PR #1518)](https://github.com/zcash/zips/pull/1518)
+[^zip-0273]: [ZIP 273: Post-Quantum Transparent Protocol](zip-0273.md)
 
-[^zip-0274]: [ZIP 274: Bonsai: A Post-Quantum Transparent Signature Scheme (Draft PR #1520)](https://github.com/zcash/zips/pull/1520)
+[^zip-0274]: [ZIP 274: Bonsai: A Post-Quantum Transparent Signature Scheme](zip-0274.md)
 
 [^zip-0280]: [ZIP 280: Deployment of the NU8 Network Upgrade](zip-0280.md)
 
@@ -643,14 +818,12 @@ status, covering:
 
 [^zip-0316]: [ZIP 316: Unified Addresses and Unified Viewing Keys](zip-0316.rst)
 
-[^zip-0333]: [ZIP 333: Post-Quantum Transparent Key and Address Derivation (Draft PR #1521)](https://github.com/zcash/zips/pull/1521)
+[^zip-0333]: [ZIP 333: Post-Quantum Transparent Key and Address Derivation](zip-0333.md)
 
 [^zip-2002]: [ZIP 2002: Explicit Fees](zip-2002.rst)
 
 [^zips-pr-1202]: [zcash/zips PR #1202: Update out-of-date light client protocol definition (ZIP 307)](https://github.com/zcash/zips/pull/1202)
 
-[^lightwallet-protocol]: [Zcash Light Client Protocol (lightwallet-protocol)](https://github.com/zcash/lightwallet-protocol)
+[^lightwallet-protocol]: [Zcash Light Client Protocol v0.7.0: protobuf definitions](https://github.com/zcash/lightwallet-protocol/tree/v0.7.0/walletrpc)
 
 [^lwp-pr-36]: [lightwallet-protocol PR #36: Document GetAddressUtxos paging: end pages on a complete height](https://github.com/zcash/lightwallet-protocol/pull/36)
-
-[^lwp-pr-39]: [lightwallet-protocol PR #39: Add post-quantum transparent compact fields, capability bit, and PQ addresses](https://github.com/zcash/lightwallet-protocol/pull/39)
