@@ -46,14 +46,17 @@ It builds on Light Client Protocol Extensions for Post-Quantum Transparent
 Outputs [^lwp-pq-transparent], assigning field numbers relative to
 `lightwallet-protocol` v0.7.0.
 
-This ZIP adds `CompactTx.ironwoodOpaquePayloads` (field `12`),
+This ZIP adds `CompactBlock.ironwoodOpaquePayloadsIncluded` (field `9`),
+`CompactTx.ironwoodOpaquePayloads` (field `12`),
+`CompactTx.ironwoodBundleVariant` (field `13`),
 `PoolType.IRONWOOD_OPAQUE_PAYLOADS` (value `6`), and
 `LightdInfo.ironwoodOpaquePayloadSupport` (field `21`). Existing clients keep
 the empty-filter pool default and see no change to unary `GetBlock`
 responses. Clients that scan opaque-payload bundles verify
 `ironwoodOpaquePayloadSupport` and opt into `PoolType.IRONWOOD_OPAQUE_PAYLOADS`
 on `GetBlockRange` and `GetMempoolTx`, receiving one 1,600-byte entry per
-action aligned 1:1 with `CompactTx.ironwoodActions`.
+action aligned 1:1 with `CompactTx.ironwoodActions`, together with explicit
+per-block inclusion and per-transaction variant markers.
 
 
 # Motivation
@@ -134,14 +137,19 @@ Post-Quantum Transparent Outputs [^lwp-pq-transparent].
 
 Servers supporting these extensions target ZIP 248 [^zip-0248] v7
 transactions with `nVersionGroupId = 0x8787A320` and the fixed 1,600-byte
-Ironwood opaque-payload layout of [^opaque-payloads]. Before advertising
-`ironwoodOpaquePayloadSupport = true`, a server MUST ensure that every
-served height where Ironwood opaque-payload bundles can occur has complete
-opaque-payload data (for example, by rebuilding affected heights in a
-persistent cache while retaining valid earlier blocks, or by extracting
-payloads on demand). Otherwise, the server MUST keep
-`ironwoodOpaquePayloadSupport = false` and reject
-`IRONWOOD_OPAQUE_PAYLOADS` requests.
+Ironwood opaque-payload layout of [^opaque-payloads]. A server MUST derive
+`ironwoodOpaquePayloadSupport = true` from verified complete opaque-payload
+coverage across every served height where Ironwood opaque-payload bundles can
+occur (for example, by tracking a persisted coverage watermark that advances
+only when blocks are indexed with payloads and is never advanced by snapshot
+imports or embedded modes that omit payload rows). If any served height lacks
+payload coverage, the server MUST keep `ironwoodOpaquePayloadSupport = false`
+and reject `IRONWOOD_OPAQUE_PAYLOADS` requests rather than returning empty
+payload lists; if a missing payload row is encountered while streaming a
+Variant 2 transaction, the server MUST fail the stream closed instead of
+emitting an empty list. If consensus permits ordinary Variant 2 coinbase
+transactions, servers MUST index and serve their opaque payloads like any
+other Variant 2 transaction rather than failing block ingestion.
 
 ## Capability Discovery
 
@@ -155,9 +163,10 @@ message LightdInfo {
 ```
 
 * A server MUST set `ironwoodOpaquePayloadSupport` (field `21`) to `true` if
-  and only if `GetBlockRange` and `GetMempoolTx` extract and serve
-  `CompactTx.ironwoodOpaquePayloads` for all v7 Ironwood opaque-payload
-  transactions in the served chain and mempool.
+  and only if `GetBlockRange` and `GetMempoolTx` have verified complete
+  coverage and serve `CompactTx.ironwoodOpaquePayloads` and
+  `CompactBlock.ironwoodOpaquePayloadsIncluded` for all v7 Ironwood
+  opaque-payload transactions in the served chain and mempool.
 * `lightwalletProtocolVersion` (field `18`) SHOULD report the version of
   `lightwallet-protocol` served by the instance.
 * Before sending `PoolType.IRONWOOD_OPAQUE_PAYLOADS`, or trusting an empty
@@ -167,14 +176,34 @@ message LightdInfo {
 
 ## Compact Block and Transaction Extensions
 
+### `CompactBlock.ironwoodOpaquePayloadsIncluded`
+
+`CompactBlock` in `compact_formats.proto` adds field `9`:
+
+```protobuf
+message CompactBlock {
+    // Existing fields 1..8 unchanged.
+    bool ironwoodOpaquePayloadsIncluded = 9;
+}
+```
+
+* In `GetBlockRange` responses, a server MUST set
+  `ironwoodOpaquePayloadsIncluded` (field `9`) to `true` if and only if the
+  request selected `PoolType.IRONWOOD_OPAQUE_PAYLOADS` and the server held
+  complete opaque-payload coverage for that block's height.
+* On unary `GetBlock`, `GetBlockRangeNullifiers`, default `GetBlockRange`
+  requests without `IRONWOOD_OPAQUE_PAYLOADS`, and legacy replicas without
+  opaque-payload coverage, `ironwoodOpaquePayloadsIncluded` MUST be `false`.
+
 ### `CompactTx.ironwoodOpaquePayloads`
 
-`CompactTx` in `compact_formats.proto` adds field `12`:
+`CompactTx` in `compact_formats.proto` adds fields `12` and `13`:
 
 ```protobuf
 message CompactTx {
     // Existing fields 1..11 unchanged.
     repeated bytes ironwoodOpaquePayloads = 12;
+    uint32 ironwoodBundleVariant = 13;
 }
 ```
 
@@ -187,10 +216,18 @@ For a v7 transaction carrying an Ironwood opaque-payload bundle
   aligned 1:1 with `CompactTx.ironwoodActions`.
 * Each entry MUST be exactly `1,600` bytes. Empty (0-byte) opaque-payload
   bundles are disallowed by [^opaque-payloads].
+* Consensus-valid ordinary Variant 2 coinbase transactions, when permitted by
+  consensus rules, are indexed and served like any other Variant 2
+  transaction.
 * For a transaction whose Ironwood bundle is not an opaque-payload bundle
   (for example, Variant 0), for a transaction with no Ironwood bundle, or
   when `PoolType.IRONWOOD_OPAQUE_PAYLOADS` is not requested,
   `ironwoodOpaquePayloads` MUST be empty.
+* When `IRONWOOD` or `IRONWOOD_OPAQUE_PAYLOADS` is selected on `GetBlockRange`
+  or `GetMempoolTx`, `ironwoodBundleVariant` (field `13`) MUST report the
+  ZIP 248 bundle variant of the transaction's Ironwood bundle (`2` for
+  Variant 2 opaque-payload bundles; `0` for Variant 0, absent Ironwood
+  bundles, or nullifier streams).
 
 ## Pool Selection and Compact Block RPCs
 
@@ -230,7 +267,14 @@ enum PoolType {
     opaque-payload transactions occur in the requested range. It MUST NOT
     succeed with silently omitted payloads.
   * Servers MUST reject `POOL_TYPE_INVALID` (`0`) and any unrecognized
-    `PoolType` integer value with gRPC status `INVALID_ARGUMENT`.
+    `PoolType` integer value with gRPC status `INVALID_ARGUMENT`. Pool
+    argument validation takes precedence over capability checks: a request
+    containing both an invalid or unknown `PoolType` and
+    `IRONWOOD_OPAQUE_PAYLOADS` on a server with
+    `ironwoodOpaquePayloadSupport = false` MUST return `INVALID_ARGUMENT`
+    rather than `UNIMPLEMENTED`.
+  * For `GetMempoolTx`, servers MUST apply `exclude_txid_suffixes` before
+    pool filtering and opaque-payload projection.
 * `GetBlockRangeNullifiers` (deprecated) returns only shielded nullifiers.
   Servers MUST ignore `IRONWOOD_OPAQUE_PAYLOADS` alongside `TRANSPARENT`
   and `PQ_TRANSPARENT` (even when `ironwoodOpaquePayloadSupport` is
@@ -259,15 +303,29 @@ select an end height $H$ and its intended block hash.
 
 With `poolTypes = [IRONWOOD, IRONWOOD_OPAQUE_PAYLOADS]`, the client checks
 that `GetBlockRange` returns every requested height, including blocks with
-no matches, in the requested order, and verifies chain continuity through
-the intended block (for example, using `hash` and `prevHash`). For every
-returned `CompactTx` whose `ironwoodOpaquePayloads` is non-empty, the
-client MUST verify that `ironwoodOpaquePayloads.len() == ironwoodActions.len()`
-and that every entry has length exactly `1,600` bytes; if a client requests
-`IRONWOOD_OPAQUE_PAYLOADS` alone, it omits the count check against
-`ironwoodActions` and still enforces the exact `1,600`-byte length on every
-entry. On any mismatch, the client MUST reject the response and MUST NOT
-credit notes or record coverage.
+no matches, in the requested order, checks
+`CompactBlock.ironwoodOpaquePayloadsIncluded == true` on every returned
+block, and verifies chain continuity through the intended block (for example,
+using 32-byte `hash` and `prevHash`, never skipping continuity checks on an
+empty `prevHash` above height `0`). For every returned `CompactTx`:
+
+* If `ironwoodBundleVariant` is neither `0` nor `2`, reject the response.
+* If `ironwoodBundleVariant == 2` in a block with
+  `ironwoodOpaquePayloadsIncluded == true`, `ironwoodOpaquePayloads` MUST be
+  non-empty.
+* Every entry in `ironwoodOpaquePayloads` MUST have length exactly `1,600`
+  bytes, both in combined `[IRONWOOD, IRONWOOD_OPAQUE_PAYLOADS]` mode and in
+  payload-only `[IRONWOOD_OPAQUE_PAYLOADS]` mode (where `ironwoodActions` is
+  empty).
+* When `ironwoodActions` and `ironwoodOpaquePayloads` are both non-empty,
+  `ironwoodOpaquePayloads.len() == ironwoodActions.len()`.
+
+If a client instead fetches compact actions and opaque payloads in two
+separate `GetBlockRange` passes, it MUST verify both passes against the same
+confirmed height-and-hash chain view and join transactions strictly by the
+triple `(height, tx.index, tx.txid)`, rejecting any missing, extra, or
+mismatched transaction. On any mismatch, the client MUST reject the response
+and MUST NOT credit notes or record coverage.
 
 Before recording coverage, the client MUST receive final `OK` and confirm
 that the server's block at $H$ still has the intended hash (for example,
@@ -277,10 +335,18 @@ MUST rewind affected payload state and coverage on a later reorganization.
 These checks rely on the server's completeness guarantee; they do not prove
 that a malicious server included every opaque-payload transaction.
 
-Before displaying a compact-detected note as final or spending it, the
-client MUST fetch the full transaction via `GetTransaction` and verify the
-Poly1305 authentication tag, memo, and consensus commitment
-(`ZTxIdIrnPaylList`).
+Compact 52-byte matches are unauthenticated candidates only. Clients MUST NOT
+trust `CompactTx.index == 0` alone to grant a coinbase exemption before
+fetching and inspecting the full transaction. Before displaying a
+compact-detected note as final, classifying it as refused, or spending it,
+the client MUST fetch the full transaction via `GetTransaction`, verify that
+`RawTransaction.height` is canonically mined (`height != 0` and
+`height != 2^64 - 1`), verify the full transaction's coinbase status, and
+verify the Poly1305 authentication tag, memo, and consensus commitment
+(`ZTxIdIrnPaylList`). If a compact 52-byte candidate fails full
+ChaCha20-Poly1305 authentication, the client MUST treat that as a terminal
+authentication failure and reject the candidate (neither crediting it nor
+treating it as a refused ECDH-only note).
 
 
 # Rationale
@@ -327,9 +393,17 @@ payloads. Unless specified, `ironwoodOpaquePayloadSupport` is enabled.
 
 ## Compact projection and capabilities
 
-Field `12` (`ironwoodOpaquePayloads`, wire type `2` length-delimited) has
-tag byte `(12 << 3) | 2 = 0x62`. Length `1,600` encodes as varint
-`0xc0 0x0c` (`64 + 12 * 128 = 1600`). Each entry of
+Field `9` on `CompactBlock` (`ironwoodOpaquePayloadsIncluded`, wire type `0`
+varint) has tag byte `(9 << 3) | 0 = 0x48`, so `true` encodes on the wire
+as:
+
+```
+48 01
+```
+
+Field `12` on `CompactTx` (`ironwoodOpaquePayloads`, wire type `2`
+length-delimited) has tag byte `(12 << 3) | 2 = 0x62`. Length `1,600` encodes
+as varint `0xc0 0x0c` (`64 + 12 * 128 = 1600`). Each entry of
 `CompactTx.ironwoodOpaquePayloads` therefore encodes on the wire, including
 field tag and length prefix, as:
 
@@ -337,32 +411,55 @@ field tag and length prefix, as:
 62 c00c <1,600 payload bytes>
 ```
 
-* Unary `GetBlock` at $H$ returns `T.ironwoodActions` (2 entries) and empty
-  `T.ironwoodOpaquePayloads`, with `ironwoodOpaquePayloadSupport` either
-  enabled or disabled.
+Field `13` on `CompactTx` (`ironwoodBundleVariant`, wire type `0` varint) has
+tag byte `(13 << 3) | 0 = 0x68`, so Variant `2` encodes on the wire as:
+
+```
+68 02
+```
+
+* Unary `GetBlock` at $H$ returns `ironwoodOpaquePayloadsIncluded = false`,
+  `T.ironwoodActions` (2 entries), and empty `T.ironwoodOpaquePayloads`, with
+  `ironwoodOpaquePayloadSupport` either enabled or disabled.
 * In `GetBlockRange` over $[H, H + 1]$, an empty filter or `[IRONWOOD]`
-  returns `ironwoodActions` for both `T` and `V` and empty
-  `ironwoodOpaquePayloads` for both. Selecting
-  `[IRONWOOD, IRONWOOD_OPAQUE_PAYLOADS]` returns `T.ironwoodActions` with
-  `T.ironwoodOpaquePayloads = [P0, P1]`, and `V.ironwoodActions` with empty
+  returns `ironwoodOpaquePayloadsIncluded = false`, `ironwoodActions` for both
+  `T` and `V`, and empty `ironwoodOpaquePayloads` for both. Selecting
+  `[IRONWOOD, IRONWOOD_OPAQUE_PAYLOADS]` returns
+  `ironwoodOpaquePayloadsIncluded = true` on both blocks, `T.ironwoodActions`
+  with `T.ironwoodBundleVariant = 2` and `T.ironwoodOpaquePayloads = [P0, P1]`,
+  and `V.ironwoodActions` with `V.ironwoodBundleVariant = 0` and empty
   `V.ironwoodOpaquePayloads`. Selecting `[IRONWOOD_OPAQUE_PAYLOADS]` alone
-  retains `T` with `[P0, P1]` and empty `T.ironwoodActions`, and omits `V`.
+  retains `T` with `T.ironwoodBundleVariant = 2`, `[P0, P1]`, and empty
+  `T.ironwoodActions`, and omits `V`.
 * The same selection rules apply to `GetMempoolTx` when `T` is unmined.
 * With `ironwoodOpaquePayloadSupport` disabled, requesting
   `IRONWOOD_OPAQUE_PAYLOADS` in `GetBlockRange` or `GetMempoolTx` yields
   `UNIMPLEMENTED`, both for $[H, H]$ and for a range with no opaque-payload
   transactions. Passing `POOL_TYPE_INVALID` (`0`) or an unrecognized value
-  such as `99` yields `INVALID_ARGUMENT`.
+  such as `99` yields `INVALID_ARGUMENT`, even when combined with
+  `IRONWOOD_OPAQUE_PAYLOADS` on a server with
+  `ironwoodOpaquePayloadSupport = false`.
 * `GetBlockRangeNullifiers` with `poolTypes = [IRONWOOD_OPAQUE_PAYLOADS]`
-  ignores that value and returns shielded nullifiers with status `OK`
-  whether `ironwoodOpaquePayloadSupport` is enabled or disabled.
+  ignores that value and returns shielded nullifiers with
+  `ironwoodOpaquePayloadsIncluded = false`, `ironwoodBundleVariant = 0`, and
+  status `OK` whether `ironwoodOpaquePayloadSupport` is enabled or disabled.
 
 ## Validation and discovery
 
 * Vary one field of `T` in a compact response: drop `P1` so
   `ironwoodOpaquePayloads` has length 1 while `ironwoodActions` has length
-  2, or replace `P0` with `0`, `1,599`, or `1,601` bytes. Each response is
-  rejected with no credit and no coverage update.
+  2, clear `ironwoodOpaquePayloads` while leaving `ironwoodBundleVariant = 2`
+  in a block with `ironwoodOpaquePayloadsIncluded = true`, clear
+  `ironwoodOpaquePayloadsIncluded` on any block, or replace `P0` with `0`,
+  `1,599`, or `1,601` bytes (including in payload-only mode where
+  `ironwoodActions` is empty). Each response is rejected with no credit and
+  no coverage update.
+* After `GetTransaction`, reject any `RawTransaction` whose `height` is `0`
+  (mempool/unmined) or `2^64 - 1` (non-canonical/fork).
+* Flip a byte inside the trailing 16-byte Poly1305 tag of a compact-matched
+  action's `encCiphertext`: compact scanning matches a candidate, while
+  full-transaction verification rejects it as a terminal authentication
+  failure.
 * After sending `T` for $[H, H + 1]$, remove $H + 1$ (which has no
   opaque-payload match) or alter the block hash at $H + 1$ after final
   `OK`. No coverage is recorded.
