@@ -163,20 +163,28 @@ layout of [^opaque-payloads]. The 1:1 alignment with
 
 A server MUST derive `ironwoodOpaquePayloadSupport = true` from verified
 complete opaque-payload coverage across every served height where Ironwood
-opaque-payload bundles can occur, for example through a persisted coverage
-watermark that advances only when blocks are indexed with payloads and never
-advances for snapshot imports or embedded modes that omit payload rows. If any
-served height lacks payload coverage, the server MUST keep
-`ironwoodOpaquePayloadSupport = false` and reject `IRONWOOD_OPAQUE_PAYLOADS`
-requests rather than returning empty payload lists. If a missing payload row is
-encountered while streaming a Variant 2 transaction, the server MUST fail the
-stream closed instead of emitting an empty list.
+opaque-payload bundles can occur, using either an indexed payload store (for
+example, a persisted coverage watermark that advances only when blocks are
+indexed with payloads and never advances for snapshot imports or embedded modes
+that omit payload rows) or on-demand extraction from the full block with the
+same hash. Missing cache data is never evidence that a block or transaction has
+no opaque payloads. If any served height lacks payload coverage, the server MUST
+keep `ironwoodOpaquePayloadSupport = false` and reject
+`IRONWOOD_OPAQUE_PAYLOADS` requests rather than returning empty payload lists.
+If payload data is unavailable or on-demand extraction fails while streaming a
+served height or a Variant 2 transaction, the server MUST fail the RPC closed
+instead of emitting an empty list.
 
 On chain reorganizations, a server MUST roll back stored opaque-payload entries
-atomically alongside compact block rows. For consensus-valid ordinary Variant 2
-coinbase transactions (which inherit Variant 0 coinbase rules in
-[^opaque-payloads]), the server MUST index and serve their opaque payloads like
-any other Variant 2 transaction rather than failing block ingestion.
+atomically alongside compact block rows. If a `GetBlockRange` request asks for
+a height above the server's best-chain tip or verified opaque-payload coverage,
+or if a chain reorganization invalidates a block mid-stream, the server MUST
+fail the stream with a non-`OK` status (even after sending blocks or on a range
+with no matching transactions) and MUST NOT clamp or silently shorten the
+requested range. For consensus-valid ordinary Variant 2 coinbase transactions
+(which inherit Variant 0 coinbase rules in [^opaque-payloads]), the server MUST
+index and serve their opaque payloads like any other Variant 2 transaction
+rather than failing block ingestion.
 
 ## Capability discovery
 
@@ -199,7 +207,10 @@ opaque-payload transactions in the served chain and mempool. The
 
 Before sending `PoolType.IRONWOOD_OPAQUE_PAYLOADS`, or trusting an empty
 `ironwoodOpaquePayloads` list as covering a block range, a client MUST call
-`GetLightdInfo` and verify that `ironwoodOpaquePayloadSupport` is `true`.
+`GetLightdInfo`, verify that `ironwoodOpaquePayloadSupport` is `true`, and
+confirm that `LightdInfo.chainName` matches its expected network (and when
+`chainName` is `"test"`, confirm the genesis block hash via block 1's
+`prevHash`, as in [^lwp-pq-transparent]).
 
 ## Compact block and transaction fields
 
@@ -272,9 +283,10 @@ enum PoolType {
 `IRONWOOD_OPAQUE_PAYLOADS` selects `CompactTx.ironwoodOpaquePayloads` only.
 `IRONWOOD` MUST NOT select `ironwoodOpaquePayloads`, and
 `IRONWOOD_OPAQUE_PAYLOADS` MUST NOT select `ironwoodActions`. Unary `GetBlock`
-MUST NOT include `ironwoodOpaquePayloads` by default even when
-`ironwoodOpaquePayloadSupport` is `true`. Callers that require opaque payloads
-use `GetBlockRange` with `poolTypes = [IRONWOOD, IRONWOOD_OPAQUE_PAYLOADS]`.
+(both by height and, where supported, by hash) MUST NOT include
+`ironwoodOpaquePayloads` by default even when `ironwoodOpaquePayloadSupport`
+is `true`. Callers that require opaque payloads use `GetBlockRange` with
+`poolTypes = [IRONWOOD, IRONWOOD_OPAQUE_PAYLOADS]`.
 
 For `GetBlockRange` and `GetMempoolTx`, an empty `poolTypes` list MUST return
 only shielded pools (`SAPLING`, `ORCHARD`, and `IRONWOOD`) and omit
@@ -288,12 +300,12 @@ opaque-payload bundles even when `IRONWOOD` is omitted. When
 opaque-payload transactions occur in the requested range, and MUST NOT succeed
 with silently omitted payloads. Servers MUST reject `POOL_TYPE_INVALID` (`0`)
 and any unrecognized `PoolType` integer value with gRPC status
-`INVALID_ARGUMENT`. Pool argument validation takes precedence over capability
-checks, so a request containing both an invalid or unknown `PoolType` and
-`IRONWOOD_OPAQUE_PAYLOADS` on a server with
-`ironwoodOpaquePayloadSupport = false` MUST return `INVALID_ARGUMENT` rather
-than `UNIMPLEMENTED`. On `GetMempoolTx`, servers MUST apply
-`exclude_txid_suffixes` before pool filtering and opaque-payload projection.
+`INVALID_ARGUMENT`. A request containing both an invalid or unknown `PoolType`
+and `IRONWOOD_OPAQUE_PAYLOADS` on a server with
+`ironwoodOpaquePayloadSupport = false` MUST be rejected with either
+`INVALID_ARGUMENT` or `UNIMPLEMENTED` and MUST NOT return `OK`. On
+`GetMempoolTx`, servers MUST apply `exclude_txid_suffixes` before pool
+filtering and opaque-payload projection.
 
 `GetBlockRangeNullifiers` (deprecated) returns only shielded nullifiers.
 Servers MUST ignore `IRONWOOD_OPAQUE_PAYLOADS` alongside `TRANSPARENT` and
@@ -314,7 +326,7 @@ or discovery coverage.
 | --- | --- | --- | --- | --- |
 | Unary `GetBlock` | n/a | Omitted | `false` | Serves block (`variant = 0`) |
 | `GetBlockRange` (empty filter) | Not selected | Omitted | `false` | Serves shielded pools |
-| `GetBlockRange` / `GetMempoolTx` | Selected | 1,600 B/action | `true` (range) | `UNIMPLEMENTED` (`INVALID_ARGUMENT` first) |
+| `GetBlockRange` / `GetMempoolTx` | Selected | 1,600 B/action | `true` (range) | `UNIMPLEMENTED` (or `INVALID_ARGUMENT` if another pool is invalid) |
 | `GetBlockRangeNullifiers` | Ignored | Omitted | `false` | Ignored, returns `OK` |
 | `GetTransaction` / `SendTransaction` | n/a | Full raw v7 bytes | n/a | Standard node behavior |
 | `GetMempoolStream` | n/a | Full raw v7 (`height = 0`) | n/a | Standard node behavior |
@@ -445,13 +457,15 @@ atomically.
 ## Fixture
 
 In a synthetic mixed-variant projection fixture, let `T` be a non-coinbase v7
-transaction mined at $H$ with a 2-action Ironwood opaque-payload bundle
-carrying two distinct 1,600-byte payloads `P0` and `P1`, and let its synthetic
-txid be the 32 successive bytes `00` through `1f` in protocol order. Let `V` be
-a mined v7 transaction at $H + 1$ carrying a Variant 0 Ironwood bundle with no
-opaque payloads. This fixture tests projection behavior across both variants,
-independent of whether NU9 retires Variant 0 under [^opaque-payloads]. Unless
-noted otherwise, `ironwoodOpaquePayloadSupport` is enabled.
+transaction mined at $H$ with `index = 1` and a 2-action Ironwood
+opaque-payload bundle carrying two deterministic 1,600-byte payloads,
+`P0 = [0xaa]x1600` (1,600 bytes of `0xaa`) and `P1 = [0xbb]x1600` (1,600 bytes
+of `0xbb`), and let its synthetic txid be the 32 successive bytes `00` through
+`1f` in protocol order. Let `V` be a mined v7 transaction at $H + 1$ carrying a
+Variant 0 Ironwood bundle with no opaque payloads. This fixture tests
+projection behavior across both variants, independent of whether NU9 retires
+Variant 0 under [^opaque-payloads]. Unless noted otherwise,
+`ironwoodOpaquePayloadSupport` is enabled.
 
 ## Wire encodings
 
@@ -478,6 +492,25 @@ tag byte `(13 << 3) | 0 = 0x68`, so Variant `2` encodes on the wire as:
 68 02
 ```
 
+For fixture transaction `T` (`index = 1`, `txid = 00..1f`, `P0 = [0xaa]x1600`,
+`P1 = [0xbb]x1600`), the `CompactTx` protobuf prefix (`index` and `txid`) and
+the deterministic `BLAKE2b-256` payload commitment digests from
+[^opaque-payloads] are:
+
+```
+CompactTx prefix (index = 1, txid = 00..1f):
+08011220000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+
+D0 = BLAKE2b-256("ZTxIdIrnPaylLeaf", P0):
+1a38c8cc518ef596349027b9c17f9cb3d6da0cdf240f73f9d5000d9c4e5eab74
+
+D1 = BLAKE2b-256("ZTxIdIrnPaylLeaf", P1):
+5856d1bf47cd3281e741691e275f857f0dc8e2cb5e4e7076a5d51dd11cd6e67c
+
+ZTxIdIrnPaylList = BLAKE2b-256("ZTxIdIrnPaylList", D0 || D1):
+cea8616b07728cd46f0cee5bc85c89b19d618530c3ae3fc10c609e0dbfe6692b
+```
+
 ## Projection and capability responses
 
 The table below gives the expected responses over the fixture for both chain
@@ -492,7 +525,8 @@ and mempool RPCs. The same pool-selection and error-precedence rules apply to
 | `GetBlockRange` $[H, H + 1]$, `[IRONWOOD, IRONWOOD_OPAQUE_PAYLOADS]` | Enabled | `Included = true` on both blocks; `T` has actions, `variant = 2`, `[P0, P1]`; `V` has actions, `variant = 0`, empty payloads |
 | `GetBlockRange` $[H, H + 1]$, `[IRONWOOD_OPAQUE_PAYLOADS]` | Enabled | `Included = true` on both blocks; `T` retained with empty actions, `variant = 2`, `[P0, P1]`; `V` omitted |
 | `GetBlockRange` or `GetMempoolTx` with `IRONWOOD_OPAQUE_PAYLOADS` | Disabled | `UNIMPLEMENTED`, both on $[H, H]$ and on an empty range |
-| Any request with `POOL_TYPE_INVALID` (`0`) or `99`, even alongside `IRONWOOD_OPAQUE_PAYLOADS` | Disabled or Enabled | `INVALID_ARGUMENT` (takes precedence over `UNIMPLEMENTED`) |
+| Any request with `POOL_TYPE_INVALID` (`0`) or `99` (unless paired with unsupported `IRONWOOD_OPAQUE_PAYLOADS`) | Disabled or Enabled | `INVALID_ARGUMENT` |
+| Any request with `POOL_TYPE_INVALID` (`0`) or `99` alongside `IRONWOOD_OPAQUE_PAYLOADS` | Disabled | `INVALID_ARGUMENT` or `UNIMPLEMENTED` (never `OK`) |
 | `GetBlockRangeNullifiers` with `[IRONWOOD_OPAQUE_PAYLOADS]` | Disabled or Enabled | `OK`, shielded nullifiers only, `Included = false`, `variant = 0` |
 
 ## Validation, confirmation, and reorg cases
@@ -528,8 +562,11 @@ fails earlier at `txid` verification).
 
 For end-block confirmation and reorganizations, removing block $H + 1$ (which
 has no opaque-payload match) after sending `T`, or altering the block hash at
-$H + 1$ after final `OK`, MUST leave coverage unrecorded. Reorganizing the
-chain to remove `T` at $H$ while a scan is in flight or after coverage was
+$H + 1$ after final `OK`, MUST leave coverage unrecorded. On the server side, a
+`GetBlockRange` request extending past the best-chain tip or verified
+opaque-payload coverage, or encountering a chain reorganization mid-stream,
+MUST fail with a non-`OK` status rather than clamping the range. Reorganizing
+the chain to remove `T` at $H$ while a scan is in flight or after coverage was
 recorded causes the server to roll back stored payload rows atomically and the
 client to rewind affected payload state and coverage.
 
@@ -561,9 +598,9 @@ conformance to every requirement of this ZIP.
 
 * Protobuf schema: `lightwallet-protocol`
   <https://github.com/zcashlabs/lightwallet-protocol/pull/3> (branch
-  `feat/ironwood-opaque-payloads`, `dcbc6ea`, MIT)
+  `feat/ironwood-opaque-payloads`, `408d9da`, MIT)
 * `ztreamer`: <https://github.com/zcashlabs/ztreamer/pull/479> (branch
-  `feat/ironwood-opaque-payloads`, `3f51fe9`, MIT or Apache-2.0)
+  `feat/ironwood-opaque-payloads`, `ab31a18`, MIT or Apache-2.0)
 
 A public light-client reference implementation has not yet been published. The
 client rules in this draft are exercised by an internal Rust prototype.
