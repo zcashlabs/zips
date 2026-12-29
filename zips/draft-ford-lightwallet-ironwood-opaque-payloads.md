@@ -32,14 +32,14 @@ Light wallet server
     [^lightwallet-protocol], serving compact blocks and raw transactions.
 
 Opaque payload entry
-:   One fixed 1,600-byte entry `vOpaquePayloads[i]` corresponding to action
+:   One fixed 1,952-byte entry `vOpaquePayloads[i]` corresponding to action
     `i` of an Ironwood opaque-payload bundle [^opaque-payloads].
 
 
 # Abstract
 
 This ZIP specifies additive extensions to `lightwallet-protocol`
-[^lightwallet-protocol] for the fixed 1,600-byte Ironwood opaque action
+[^lightwallet-protocol] for the fixed 1,952-byte Ironwood opaque action
 payloads defined in Opaque Action Payloads for Ironwood [^opaque-payloads]. It
 builds on Light Client Protocol Extensions for Post-Quantum Transparent Outputs
 [^lwp-pq-transparent], assigning field numbers relative to
@@ -55,7 +55,7 @@ the empty-filter pool default and see no `ironwoodOpaquePayloads` in default
 populated as an additive field when supported. Clients that scan opaque-payload
 bundles verify `ironwoodOpaquePayloadSupport` and opt into
 `PoolType.IRONWOOD_OPAQUE_PAYLOADS` on `GetBlockRange` and `GetMempoolTx`,
-receiving one 1,600-byte entry per action aligned 1:1 with
+receiving one 1,952-byte entry per action aligned 1:1 with
 `CompactTx.ironwoodActions`, together with explicit per-block inclusion and
 per-transaction variant markers.
 
@@ -63,18 +63,18 @@ per-transaction variant markers.
 # Motivation
 
 Opaque Action Payloads for Ironwood [^opaque-payloads] attaches a fixed
-1,600-byte opaque entry to every action of an Ironwood opaque-payload bundle so
+1,952-byte opaque entry to every action of an Ironwood opaque-payload bundle so
 wallet standards such as Hybrid ML-KEM-1024 Note Encryption for Ironwood
 [^hybrid-mlkem1024] can carry post-quantum key-encapsulation data outside the
 zero-knowledge circuit. A compact Ironwood action carries only 148 bytes of raw
 field contents (`nullifier`, `cmx`, `ephemeralKey`, and the first 52 bytes of
 `encCiphertext`), or 159 bytes after protobuf field encoding. Because it has no
-field for the action's 1,600-byte opaque payload, a light client cannot run
+field for the action's 1,952-byte opaque payload, a light client cannot run
 compact trial decryption without fetching full transactions.
 
-Attaching 1,600 bytes to every action increases raw compact action contents by
-roughly 11.8×, from 148 bytes to 1,748 bytes per action (or from 159 bytes to
-1,762 bytes on the protobuf wire before transaction-level metadata). Including
+Attaching 1,952 bytes to every action increases raw compact action contents by
+roughly 14.2×, from 148 bytes to 2,100 bytes per action (or from 159 bytes to
+2,114 bytes on the protobuf wire before transaction-level metadata). Including
 opaque payloads unconditionally in default `GetBlockRange` responses or in unary
 `GetBlock` responses would impose that bandwidth cost on clients that do not
 scan opaque-payload bundles. Clients therefore need a separate opt-in pool
@@ -124,7 +124,7 @@ default-false capability flag backed by verified complete coverage, and must
 reject unsupported `IRONWOOD_OPAQUE_PAYLOADS` requests rather than silently
 omitting payloads.
 
-Every served opaque-payload entry must be exactly 1,600 bytes and align 1:1
+Every served opaque-payload entry must be exactly 1,952 bytes and align 1:1
 with `CompactTx.ironwoodActions` for the same transaction, provisionally
 pending Hinoki `IronwoodJoinSplit` compact formatting. Both compact scanning
 and mempool streaming must work over existing `CompactTxStreamer` RPC methods,
@@ -155,7 +155,7 @@ This specification defines additive extensions to `compact_formats.proto` and
 `lightwallet-protocol` v0.7.0 and Light Client Protocol Extensions for
 Post-Quantum Transparent Outputs [^lwp-pq-transparent]. Servers supporting
 these extensions target ZIP 248 [^zip-0248] v7 transactions with
-`nVersionGroupId = 0x8787A320` and the fixed 1,600-byte Ironwood opaque-payload
+`nVersionGroupId = 0x8787A320` and the fixed 1,952-byte Ironwood opaque-payload
 layout of [^opaque-payloads]. The 1:1 alignment with
 `CompactTx.ironwoodActions` specified below is provisional pending Hinoki
 `IronwoodJoinSplit` compact formatting (see [^opaque-payloads] and
@@ -249,7 +249,7 @@ For a v7 transaction carrying an Ironwood opaque-payload bundle
 [^opaque-payloads], when `PoolType.IRONWOOD_OPAQUE_PAYLOADS` is selected and
 `ironwoodOpaquePayloadSupport` is `true`, `ironwoodOpaquePayloads` (field `12`)
 MUST contain one entry per action of the bundle in action order, aligned 1:1
-with `CompactTx.ironwoodActions`. Each entry MUST be exactly `1,600` bytes, and
+with `CompactTx.ironwoodActions`. Each entry MUST be exactly `1,952` bytes, and
 opaque-payload bundles MUST contain at least one action [^opaque-payloads].
 Consensus-valid ordinary Variant 2 coinbase transactions (which inherit Variant
 0 coinbase rules in [^opaque-payloads]) are indexed and served like any other
@@ -326,7 +326,7 @@ or discovery coverage.
 | --- | --- | --- | --- | --- |
 | Unary `GetBlock` | n/a | Omitted | `false` | Serves block (`variant = 0`) |
 | `GetBlockRange` (empty filter) | Not selected | Omitted | `false` | Serves shielded pools |
-| `GetBlockRange` / `GetMempoolTx` | Selected | 1,600 B/action | `true` (range) | `UNIMPLEMENTED` (or `INVALID_ARGUMENT` if another pool is invalid) |
+| `GetBlockRange` / `GetMempoolTx` | Selected | 1,952 B/action | `true` (range) | `UNIMPLEMENTED` (or `INVALID_ARGUMENT` if another pool is invalid) |
 | `GetBlockRangeNullifiers` | Ignored | Omitted | `false` | Ignored, returns `OK` |
 | `GetTransaction` / `SendTransaction` | n/a | Full raw v7 bytes | n/a | Standard node behavior |
 | `GetMempoolStream` | n/a | Full raw v7 (`height = 0`) | n/a | Standard node behavior |
@@ -353,7 +353,7 @@ MUST satisfy the mode-specific rules in the table below.
 | `ironwoodBundleVariant` | Combined `[IRONWOOD, IRONWOOD_OPAQUE_PAYLOADS]` | Payload-only `[IRONWOOD_OPAQUE_PAYLOADS]` |
 | --- | --- | --- |
 | `0` | `ironwoodOpaquePayloads` MUST be empty | Transaction MUST NOT appear |
-| `2` | `ironwoodActions` and `ironwoodOpaquePayloads` MUST be non-empty, equal length, every payload `1,600` bytes | `ironwoodActions` MUST be empty, `ironwoodOpaquePayloads` MUST be non-empty, every payload `1,600` bytes |
+| `2` | `ironwoodActions` and `ironwoodOpaquePayloads` MUST be non-empty, equal length, every payload `1,952` bytes | `ironwoodActions` MUST be empty, `ironwoodOpaquePayloads` MUST be non-empty, every payload `1,952` bytes |
 | Any other value | Reject response | Reject response |
 
 On any violation of these block or transaction rules, the client MUST reject
@@ -426,15 +426,15 @@ coverage.
 
 ## Disjoint pool selector and unary `GetBlock`
 
-Adding 1,600 bytes per action raises raw compact Ironwood contents from 148
-bytes to 1,748 bytes per action (roughly 11.8×, or from 159 bytes to 1,762
+Adding 1,952 bytes per action raises raw compact Ironwood contents from 148
+bytes to 2,100 bytes per action (roughly 14.2×, or from 159 bytes to 2,114
 bytes on the protobuf wire before transaction-level metadata). Keeping
 `IRONWOOD_OPAQUE_PAYLOADS` disjoint from `IRONWOOD` leaves classical Ironwood
 compact sync bandwidth unchanged while letting opaque-payload wallets opt in
 explicitly.
 
 Unlike `pqVin` and `pqVout` in [^lwp-pq-transparent], every opaque-payload
-action carries 1,600 bytes. Existing callers of unary `GetBlock` include
+action carries 1,952 bytes. Existing callers of unary `GetBlock` include
 tip-checking and header-oriented clients that do not scan opaque payloads, so
 omitting `ironwoodOpaquePayloads` from unary `GetBlock` by default avoids
 inflating those responses while still exposing the 2-byte
@@ -458,8 +458,8 @@ atomically.
 
 In a synthetic mixed-variant projection fixture, let `T` be a non-coinbase v7
 transaction mined at $H$ with `index = 1` and a 2-action Ironwood
-opaque-payload bundle carrying two deterministic 1,600-byte payloads,
-`P0 = [0xaa]x1600` (1,600 bytes of `0xaa`) and `P1 = [0xbb]x1600` (1,600 bytes
+opaque-payload bundle carrying two deterministic 1,952-byte payloads,
+`P0 = [0xaa]x1952` (1,952 bytes of `0xaa`) and `P1 = [0xbb]x1952` (1,952 bytes
 of `0xbb`), and let its synthetic txid be the 32 successive bytes `00` through
 `1f` in protocol order. Let `V` be a mined v7 transaction at $H + 1$ carrying a
 Variant 0 Ironwood bundle with no opaque payloads. This fixture tests
@@ -477,12 +477,12 @@ varint) has tag byte `(9 << 3) | 0 = 0x48`, so `true` encodes on the wire as:
 ```
 
 Field `12` on `CompactTx` (`ironwoodOpaquePayloads`, wire type `2`
-length-delimited) has tag byte `(12 << 3) | 2 = 0x62`. Length `1,600` encodes
-as varint `0xc0 0x0c` (`64 + 12 * 128 = 1600`), so each entry of
+length-delimited) has tag byte `(12 << 3) | 2 = 0x62`. Length `1,952` encodes
+as varint `0xa0 0x0f` (`32 + 15 * 128 = 1952`), so each entry of
 `CompactTx.ironwoodOpaquePayloads` encodes on the wire as:
 
 ```
-62 c00c <1,600 payload bytes>
+62 a00f <1,952 payload bytes>
 ```
 
 Field `13` on `CompactTx` (`ironwoodBundleVariant`, wire type `0` varint) has
@@ -492,8 +492,8 @@ tag byte `(13 << 3) | 0 = 0x68`, so Variant `2` encodes on the wire as:
 68 02
 ```
 
-For fixture transaction `T` (`index = 1`, `txid = 00..1f`, `P0 = [0xaa]x1600`,
-`P1 = [0xbb]x1600`), the `CompactTx` protobuf prefix (`index` and `txid`) and
+For fixture transaction `T` (`index = 1`, `txid = 00..1f`, `P0 = [0xaa]x1952`,
+`P1 = [0xbb]x1952`), the `CompactTx` protobuf prefix (`index` and `txid`) and
 the deterministic `BLAKE2b-256` payload commitment digests from
 [^opaque-payloads] are:
 
@@ -502,13 +502,13 @@ CompactTx prefix (index = 1, txid = 00..1f):
 08011220000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
 
 D0 = BLAKE2b-256("ZTxIdIrnPaylLeaf", P0):
-1a38c8cc518ef596349027b9c17f9cb3d6da0cdf240f73f9d5000d9c4e5eab74
+8b7e19e03e751ab53554923b4295094f50710da98f83bc26c6779a5379c06f9b
 
 D1 = BLAKE2b-256("ZTxIdIrnPaylLeaf", P1):
-5856d1bf47cd3281e741691e275f857f0dc8e2cb5e4e7076a5d51dd11cd6e67c
+d64f67d7fad27755ef252a57205b816bf7172df8ff3443879a7d130bea28c8df
 
 ZTxIdIrnPaylList = BLAKE2b-256("ZTxIdIrnPaylList", D0 || D1):
-cea8616b07728cd46f0cee5bc85c89b19d618530c3ae3fc10c609e0dbfe6692b
+0c12f4f8c99a07a4b950e126a579751898fd6cda89212ba8028ab00d5ccffbc7
 ```
 
 ## Projection and capability responses
@@ -534,10 +534,10 @@ and mempool RPCs. The same pool-selection and error-precedence rules apply to
 For compact response validation, mutate one field of `T` or `V`: drop `P1` so
 `ironwoodOpaquePayloads` has length 1 while `ironwoodActions` has length 2,
 drop `T.ironwoodActions` in combined mode while keeping `[P0, P1]`, attach a
-1,600-byte payload to Variant 0 transaction `V`, clear `ironwoodOpaquePayloads`
+1,952-byte payload to Variant 0 transaction `V`, clear `ironwoodOpaquePayloads`
 while leaving `ironwoodBundleVariant = 2` in a block with
 `ironwoodOpaquePayloadsIncluded = true`, clear `ironwoodOpaquePayloadsIncluded`
-on any block, or replace `P0` with `0`, `1,599`, or `1,601` bytes (including in
+on any block, or replace `P0` with `0`, `1,951`, or `1,953` bytes (including in
 payload-only mode where `ironwoodActions` is empty). Each mutated response MUST
 be rejected with no credit and no coverage update.
 
