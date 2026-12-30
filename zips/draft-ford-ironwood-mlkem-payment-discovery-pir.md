@@ -34,20 +34,24 @@ unkeyed BLAKE2b digests of output length 32 and 64 bytes respectively with
 
 This document defines the following terms:
 
-Ironwood full viewing key (`raw_fvk`)
+Payment full viewing key (`raw_fvk`)
 
 : The canonical 96-byte encoding $\mathsf{ak} \mathbin{\|} \mathsf{nk} \mathbin{\|} \mathsf{rivk}$
-  of an account's Ironwood full viewing key [^protocol-orchard-fvk], from which
-  scope-separated KEM incoming roots, per-diversifier ML-KEM-1024 key pairs,
-  self-change discovery tag keys, and scoped outgoing viewing keys are
-  deterministically derived [^hybrid-mlkem1024].
+  [^protocol-orchard-fvk] of an account's post-key-switch Hinoki (PQ Ironwood)
+  payment full viewing key under NU9 accounts (committing to the account's
+  Bonsai key [^zip-0274]; never the pre-switch viewing key), from which
+  diversifier keys, incoming and outgoing viewing keys, scope-separated KEM
+  incoming roots, per-diversifier ML-KEM-1024 key pairs, and self-change
+  discovery tag keys are deterministically derived [^hybrid-mlkem1024]. A
+  legacy pre-switch UFVK alone does not supply `raw_fvk`.
 
 KEM incoming root (`kem_ivk_root_scope`)
 
-: A 32-byte scope-separated secret derived from `raw_fvk` (`scope = 0x00` for
-  external, `0x01` for internal). Exporting `dk_ext || ivk_ext || kem_ivk_root_0`
-  (96 bytes) inside a ZIP 316 UIVK [^zip-0316] enables incoming-only payment
-  discovery and decryption without revealing `nk`, `ovk`, or internal change.
+: A 32-byte scope-separated secret derived from the post-key-switch payment FVK
+  `raw_fvk` (`scope = 0x00` for external, `0x01` for internal). Exporting
+  `dk_ext || ivk_ext || kem_ivk_root_0` (96 bytes) as an explicit ZIP 316 UIVK
+  item [^zip-0316] enables incoming-only payment discovery and decryption
+  without revealing `nk`, `ovk`, or internal change.
 
 Discovery tag
 
@@ -95,8 +99,9 @@ imposes heavy bandwidth and CPU costs—and recovering a sent note's memo withou
 leaking interest requires avoiding plain `GetTransaction` fetches.
 
 This ZIP specifies Payment Discovery PIR (`ironwood-discovery-pir/v1`,
-`/discovery/v1`), FVK-rooted per-diversifier ML-KEM-1024 key derivation aligned
-with [^hybrid-mlkem1024], and offline seed recovery riding on the fixed
+`/discovery/v1`), post-key-switch payment-FVK-rooted per-diversifier
+ML-KEM-1024 key derivation aligned with [^hybrid-mlkem1024], and offline seed
+recovery riding on the fixed
 `1,690`-byte Opaque Action Payloads for Ironwood [^opaque-payloads] (`90` bytes
 above the earlier `1,600`-byte proposal, saving `262` bytes relative to
 `1,952`-byte non-rejecting Kemeleon):
@@ -133,13 +138,15 @@ above the earlier `1,600`-byte proposal, saving `262` bytes relative to
   every wallet whenever `spill_entries_count > 0`. Every accepted entry is
   always recoverable regardless of tag distribution, and hits, misses, and
   dummy lookups produce identical query transcripts.
-* **FVK-rooted per-diversifier keys, UIVK viewing, and canonical KDF.**
-  Derives independent per-diversifier ML-KEM-1024 keys from the account's
-  standard Ironwood full viewing key (`raw_fvk -> kem_ivk_root_scope ->
-  kem_seed(scope, j)`) rather than a separate `sk_hybrid` tree, so existing
-  UFVK holders (auditors, watch-only wallets, hardware-wallet companion apps)
-  retain full visibility and 96-byte hybrid UIVK items support incoming-only
-  viewing. Uses `ZTxIdIrnPaylLeaf` / `ZTxIdIrnPaylList` (fixed `1,690` bytes,
+* **Payment-FVK-rooted per-diversifier keys, UIVK viewing, and canonical KDF.**
+  Assuming Hinoki (PQ Ironwood), derives independent per-diversifier
+  ML-KEM-1024 keys from the account's post-key-switch payment full viewing key
+  (`raw_fvk -> kem_ivk_root_scope -> kem_seed(scope, j)`, committing to the
+  account's Bonsai key [^zip-0274]) rather than the pre-switch viewing key or a
+  separate `sk_hybrid` tree; a legacy pre-switch UFVK alone does not supply
+  `raw_fvk`, so watch-only wallets, auditors, and hardware-wallet companion
+  apps require the post-key-switch payment FVK (or an explicitly exported
+  96-byte hybrid UIVK item for incoming-only viewing). Uses `ZTxIdIrnPaylLeaf` / `ZTxIdIrnPaylList` (fixed `1,690` bytes,
   no length prefix), canonical `ironwood-hybrid-mlkem1024-v1` KDF
   personalizations, and the normative `DISCOVERY_GAP_LIMIT = 10` recovery
   window aligned with ZIP 333 [^zip-0333].
@@ -304,10 +311,12 @@ silently overwritten.
 
 # Requirements
 
-1. **Deterministic FVK-rooted derivation and UIVK viewing:** A wallet restored
-   from its seed phrase, UFVK, or hybrid UIVK and network identifier MUST
-   regenerate the exact same per-diversifier ML-KEM-1024 keypairs, outgoing
-   viewing keys (for FVK), and discovery tags.
+1. **Deterministic payment-FVK-rooted derivation and UIVK viewing:** A wallet
+   restored from its seed phrase, post-key-switch payment FVK, or hybrid UIVK
+   and network identifier MUST regenerate the exact same per-diversifier
+   ML-KEM-1024 keypairs, outgoing viewing keys (for seed or payment FVK), and
+   discovery tags (a legacy pre-switch UFVK alone does not supply the payment
+   FVK).
 2. **Trial-decryption compatibility at outset:** Placing the `1,658`-byte
    Kemeleon § 5.1 encoded ciphertext at bytes `0..1658` MUST allow non-PIR
    wallets to decode and trial-decapsulate fixed `1,690`-byte payloads
@@ -346,14 +355,20 @@ silently overwritten.
 
 # Specification
 
-## Deterministic FVK-rooted per-diversifier ML-KEM-1024 key derivation
+## Deterministic payment-FVK-rooted per-diversifier ML-KEM-1024 key derivation
 
-Matching [^hybrid-mlkem1024] and [^pki-pir], wallets derive independent
-per-diversifier ML-KEM-1024 key pairs from the account's standard 96-byte
-Ironwood full viewing key $\underline{\mathsf{raw\_fvk}} = \mathsf{ak} \mathbin{\|} \mathsf{nk} \mathbin{\|} \mathsf{rivk}$
-[^protocol-orchard-fvk] (NOT from a separate `sk_hybrid` spending-key tree) so
-that UFVK holders (auditors, watch-only wallets, and hardware-wallet companion
-apps) retain full incoming and outgoing visibility.
+Assuming Hinoki (PQ Ironwood) and matching [^hybrid-mlkem1024] and [^pki-pir],
+wallets derive independent per-diversifier ML-KEM-1024 key pairs from the
+account's 96-byte post-key-switch payment full viewing key
+$\underline{\mathsf{raw\_fvk}} = \mathsf{ak} \mathbin{\|} \mathsf{nk} \mathbin{\|} \mathsf{rivk}$
+[^protocol-orchard-fvk] (which commits to the account's Bonsai key [^zip-0274]
+as defined by the NU9 accounts and key-switch specification, e.g.
+`SpendingKeys::payment_viewing_key` in `zakura-client-backend` [^hybrid-delivery];
+neither the pre-switch viewing key nor a separate `sk_hybrid` spending-key tree
+is used). Because `raw_fvk` commits to the account's Bonsai key, a legacy
+(pre-switch) UFVK alone does NOT supply it: auditors, watch-only wallets, and
+hardware-wallet companion apps MUST be provisioned with the post-key-switch
+payment FVK to obtain full incoming and outgoing visibility.
 
 For `scope` $\in \{\mathtt{0x00}\;\text{(external)},\; \mathtt{0x01}\;\text{(internal)}\}$
 and 88-bit ZIP 32 diversifier index $j \in \{0, \dots, 2^{88} - 1\}$ (encoded
@@ -368,17 +383,20 @@ Pass `d = kem_seed[0..32]` and `z = kem_seed[32..64]` to FIPS 203
 `ML-KEM.KeyGen_internal(d, z)` [^fips-203] to obtain
 $(\underline{\mathsf{ek}}_{\mathsf{scope}, j}, \underline{\mathsf{dk}}_{\mathsf{scope}, j})$
 (`ek = 1,568` bytes). Wallets MUST NOT persist raw random ML-KEM keypairs
-without FVK-rooted derivation for any seed-recoverable address.
+without payment-FVK-rooted derivation for any seed-recoverable address.
 
-For incoming-only viewing via ZIP 316 UIVK [^zip-0316], wallets export the
-96-byte hybrid Ironwood IVK item `dk_ext || ivk_ext || kem_ivk_root_0`
-[^hybrid-mlkem1024]. A UIVK holder derives every external receiver
+For incoming-only viewing via ZIP 316 UIVK [^zip-0316], wallets explicitly
+export the 96-byte hybrid Ironwood IVK item
+`dk_ext || ivk_ext || kem_ivk_root_0` derived from the post-key-switch payment
+FVK [^hybrid-mlkem1024] (ordinary legacy UFVK-to-UIVK conversion does not
+produce it). A UIVK holder derives every external receiver
 $(\underline{\mathsf{d}}_{0, j}, \underline{\mathsf{pk\_d}}_{0, j}, \underline{\mathsf{ek}}_{0, j})$,
 its matching $\underline{\mathsf{dk}}_{0, j}$, and its `tag_0` for Discovery
 PIR without learning `nk`, `ovk`, `ovk_internal`, `kem_ivk_root_1`, or
-`change_tag_key`. Outgoing recovery uses the account's standard scoped Ironwood
-outgoing viewing keys `ovk` (external) and `ovk_internal` (internal) derived
-from `raw_fvk` [^zip-0032].
+`change_tag_key`. Outgoing recovery uses the scoped Ironwood outgoing viewing
+keys `ovk` (external) and `ovk_internal` (internal) derived from the
+post-key-switch payment FVK `raw_fvk` as for any Orchard FVK [^zip-0032] (never
+from the pre-switch viewing key).
 
 ## On-chain opaque payload encoding (fixed `1,690` bytes)
 
@@ -450,11 +468,12 @@ $$\mathsf{tag}_c = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/ch
 ### Private self-change tag (`change_tag`)
 
 Every hybrid self-change output MUST carry a private self-change tag so that
-PIR wallets (and FVK/UFVK watch-only wallets) discover change even when a
-transaction was built by a scanning-only sender. Wallets derive a dedicated
-change-tag key from the internal KEM incoming root
-$\underline{\mathsf{kem\_ivk\_root}}_{1}$ (accessible to FVK/UFVK holders, but
-NOT to external-only UIVK holders) using personalization `"ZcashIwChgTagKy_"`:
+PIR wallets (and post-switch payment-FVK watch-only wallets) discover change
+even when a transaction was built by a scanning-only sender. Wallets derive a
+dedicated change-tag key from the internal KEM incoming root
+$\underline{\mathsf{kem\_ivk\_root}}_{1}$ (accessible to post-switch
+payment-FVK holders, but NOT to external-only UIVK or legacy pre-switch UFVK
+holders) using personalization `"ZcashIwChgTagKy_"`:
 
 $$\underline{\mathsf{change\_tag\_key}} = \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwChgTagKy\_"},\; \underline{\mathsf{kem\_ivk\_root}}_{1})$$
 
@@ -463,7 +482,8 @@ if $\mathsf{change\_tag}_k = \mathtt{0x00}^{32}$):
 
 $$\mathsf{change\_tag}_k = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/change\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{change\_tag\_key}} \mathbin{\|} k_{\text{u64 LE}})$$
 
-During seed or UFVK restoration, wallets MUST scan `change_tag_k` sequentially
+During seed or post-switch payment-FVK restoration, wallets MUST scan
+`change_tag_k` sequentially
 with the normative gap window `DISCOVERY_GAP_LIMIT = 10` consecutive unused
 counters (matching ZIP 333's external window $W_{\text{external}} = 10$
 [^zip-0333]), advancing the window whenever a match authenticates under the
@@ -732,8 +752,8 @@ $(h_{\text{tip}}, \underline{\mathsf{anchor\_hash}})$:
    `wallet-pir` Transparent Txid Display PIR; on spend, resolve nullifier status
    and commitment witness via Nullifier PIR or recovery-witness PIR
    [^lwp-opaque-payloads].
-5. **Sender outgoing recovery (`outCiphertext`).** Using the Ironwood FVK's
-   standard scoped outgoing viewing key `ovk` (external payments) or
+5. **Sender outgoing recovery (`outCiphertext`).** Using the post-key-switch
+   payment FVK's scoped outgoing viewing key `ovk` (external payments) or
    `ovk_internal` (change), derive `ock'` from the classical `ock`, `leaf_hash`,
    and `context_hash`:
    $$\underline{\mathsf{ock}}' = \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwDlvHybOck"},\; \mathsf{ock} \mathbin{\|} \mathsf{leaf\_hash} \mathbin{\|} \mathsf{context\_hash})$$
@@ -751,34 +771,39 @@ Cold archival Discovery PIR hosts retain `"final"` spans on NVMe or object
 storage and serve them over the identical `/discovery/v1` protocol. If no
 archival Discovery PIR host holds a historical span, any wallet can fall back
 to direct `Kemeleon.DecodeCtxtR` + ML-KEM-1024 trial decapsulation over an
-archival full node retaining `vOpaquePayloads`. Seed, UFVK, and hybrid-UIVK
-restoration MUST initialize the external diversifier gap window to the
-normative `DISCOVERY_GAP_LIMIT = 10` consecutive unused addresses (matching
-ZIP 333's external window $W_{\text{external}} = 10$ [^zip-0333] and aligned
-across [^hybrid-mlkem1024] and [^lwp-opaque-payloads]), and for seed/UFVK
-restoration MUST likewise initialize the internal `change_tag_k` gap window to
-`10` consecutive unused counters. Wallets derive FVK-rooted per-diversifier
-keypairs, `tag_0`, and (for seed/UFVK) `change_tag_k`, scan all spans from
-birthday height onward, advance the corresponding gap window on authenticated
-hits, and chain `tag_c` forward until a full pass finds no new matches.
+archival full node retaining `vOpaquePayloads`. Seed, post-switch payment-FVK,
+and hybrid-UIVK restoration MUST initialize the external diversifier gap window
+to the normative `DISCOVERY_GAP_LIMIT = 10` consecutive unused addresses
+(matching ZIP 333's external window $W_{\text{external}} = 10$ [^zip-0333] and
+aligned across [^hybrid-mlkem1024] and [^lwp-opaque-payloads]), and for seed or
+payment-FVK restoration MUST likewise initialize the internal `change_tag_k`
+gap window to `10` consecutive unused counters. Wallets derive
+payment-FVK-rooted per-diversifier keypairs, `tag_0`, and (for seed or payment
+FVK) `change_tag_k`, scan all spans from birthday height onward, advance the
+corresponding gap window on authenticated hits, and chain `tag_c` forward until
+a full pass finds no new matches.
 
 
 # Rationale
 
-## Why FVK derivation over `sk_hybrid` and `DISCOVERY_GAP_LIMIT = 10`
+## Why payment-FVK derivation over `sk_hybrid` and `DISCOVERY_GAP_LIMIT = 10`
 
-Deriving per-diversifier ML-KEM-1024 keys from the account's standard Ironwood
-FVK (`raw_fvk`) rather than a separate `sk_hybrid` spending-key tree keeps
-existing UFVK holders (auditors, watch-only wallets, and hardware-wallet
-companion apps) able to discover and decrypt incoming hybrid payments and
-internal change without firmware or UFVK format changes. Splitting
+Assuming Hinoki (PQ Ironwood), deriving per-diversifier ML-KEM-1024 keys from
+the account's post-key-switch payment FVK (`raw_fvk`) rather than the
+pre-switch viewing key or a separate `sk_hybrid` spending-key tree keeps one
+post-switch balance per NU9 account and lets watch-only wallets, auditors, and
+hardware-wallet companion apps that import the post-key-switch payment FVK
+discover and decrypt incoming hybrid payments and internal change without a
+separate hybrid viewing-key tree. Because `raw_fvk` commits to the account's
+Bonsai key, a legacy (pre-switch) UFVK alone does not supply it, and ordinary
+UFVK-to-UIVK conversion does not produce the hybrid UIVK. Splitting
 `kem_ivk_root_0` (external) from `kem_ivk_root_1` (internal) enables
-incoming-only viewing via the 96-byte hybrid Ironwood UIVK item
-(`dk_ext || ivk_ext || kem_ivk_root_0`) without exposing `nk`, `ovk`, or
+incoming-only viewing via the explicitly exported 96-byte hybrid Ironwood UIVK
+item (`dk_ext || ivk_ext || kem_ivk_root_0`) without exposing `nk`, `ovk`, or
 `change_tag_key`. The accepted trade-offs are stateful/policy ECDH downgrade
-refusal (shared FVK with classical receivers), shared viewing-key compromise
-boundary on `raw_fvk` (while public-address DLP still yields only `ivk`, not
-`raw_fvk`), and bounded gap-window restoration. Setting
+refusal (shared post-switch payment FVK with ordinary post-switch receivers),
+shared viewing-key compromise boundary on `raw_fvk` (while public-address DLP
+still yields only `ivk`, not `raw_fvk`), and bounded gap-window restoration. Setting
 `DISCOVERY_GAP_LIMIT = 10` reconciles the earlier illustrative `G = 20` value
 with ZIP 333's normative external discovery window $W_{\text{external}} = 10$
 [^zip-0333] and the companion wallet prototypes.
@@ -863,11 +888,14 @@ PIR with zero compact blocks and zero `GetTransaction`.
   via Enhance PIR (`/enhance/v1/query` by `action_pos`, recommended to avoid
   `GetTransaction` correlation) or `GetTransaction` (checking
   `ZTxIdIrnPaylList`) before accepting funds or updating wallet state.
-* **FVK viewing-key boundary and secret redaction.** Compromising `raw_fvk`
-  exposes both external and internal `kem_ivk_root_scope` and `change_tag_key`
-  (whereas solving Pallas discrete logarithms on public addresses recovers only
-  `ivk`, not `raw_fvk`); incoming-only viewers SHOULD receive only the 96-byte
-  hybrid UIVK item (`dk_ext || ivk_ext || kem_ivk_root_0`). Wallet
+* **Payment-FVK viewing-key boundary and secret redaction.** Compromising the
+  post-key-switch payment FVK `raw_fvk` exposes both external and internal
+  `kem_ivk_root_scope` and `change_tag_key` (whereas solving Pallas discrete
+  logarithms on public post-switch addresses recovers only `ivk`, not
+  `raw_fvk`, and a legacy pre-switch UFVK alone supplies neither post-switch
+  addresses nor ML-KEM keys); incoming-only viewers SHOULD receive only the
+  explicitly exported 96-byte hybrid UIVK item
+  (`dk_ext || ivk_ext || kem_ivk_root_0`). Wallet
   implementations MUST NOT log or serialize `raw_fvk`, `kem_ivk_root_scope`,
   `kem_seed`, `dk`, `ss`, or `change_tag_key` in debug output, and MUST follow
   the Kemeleon § 5.1 constant-time and secret-randomness requirements of
@@ -1006,6 +1034,8 @@ entries at `height = 100`, `tx_index = 0..10`, `action_index = 0`,
 
 [^zip-0248]: [ZIP 248: Extensible Transaction Format](zip-0248.rst)
 
+[^zip-0274]: [ZIP 274: Bonsai: A Post-Quantum Transparent Signature Scheme](zip-0274.md)
+
 [^zip-0316]: [ZIP 316: Unified Addresses and Unified Viewing Keys](zip-0316.rst)
 
 [^zip-0333]: [ZIP 333: Account-Level Receiver Discovery](zip-0333.md)
@@ -1017,3 +1047,5 @@ entries at `height = 100`, `tx_index = 0..10`, `action_index = 0`,
 [^hybrid-mlkem1024]: [Draft ZIP: Hybrid ML-KEM-1024 Note Encryption for Ironwood](draft-ford-ironwood-hybrid-mlkem1024.md)
 
 [^pki-pir]: [Draft ZIP: On-Chain ML-KEM-1024 Key Registry and PIR Lookup for Ironwood](draft-ford-ironwood-mlkem-pki-pir.md)
+
+[^hybrid-delivery]: [Hybrid note delivery (experimental) and test vectors (`docs/hybrid-delivery.md`, `docs/hybrid-delivery-vectors.json`). `zakura-core/wallet-libraries` (`main`).](https://github.com/zakura-core/wallet-libraries/blob/main/docs/hybrid-delivery.md)
