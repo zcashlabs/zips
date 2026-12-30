@@ -21,7 +21,8 @@ and "bundle variant" are to be interpreted as described in ZIP 248 [^zip-0248].
 The term "*Ironwood pool*" is to be interpreted as described in ZIP 229
 [^zip-0229]. The terms "opaque payload", "opaque payload bytes", and
 "discovery metadata" are to be interpreted as described in the draft Opaque
-Action Payloads for Ironwood ZIP [^opaque-payloads]. The terms "Ironwood
+Output Payloads for Ironwood ZIP [^opaque-payloads] (Hinoki Ironwood variant 1
+`(4, 1)` `IronwoodJoinSplit`). The terms "Ironwood
 receiver", "encapsulation key", "key digest", "short PQ receiver", and "query
 host" are to be interpreted as described in the companion ML-KEM-1024 Key
 Registry ZIP [^pki-pir].
@@ -102,9 +103,8 @@ This ZIP specifies Payment Discovery PIR (`ironwood-discovery-pir/v1`,
 `/discovery/v1`), post-key-switch payment-FVK-rooted per-diversifier
 ML-KEM-1024 key derivation aligned with [^hybrid-mlkem1024], and offline seed
 recovery riding on the fixed
-`1,690`-byte Opaque Action Payloads for Ironwood [^opaque-payloads] (`90` bytes
-above the earlier `1,600`-byte proposal, saving `262` bytes relative to
-`1,952`-byte non-rejecting Kemeleon):
+`1,690`-byte Opaque Output Payloads for Ironwood [^opaque-payloads] (Hinoki
+Ironwood variant 1 `(4, 1)` `IronwoodJoinSplit`):
 
 * **Trial-decryption-compatible fixed payload layout (`1,690` bytes).**
   Each hybrid payment payload (including self-change) places the Kemeleon § 5.1
@@ -211,7 +211,7 @@ four design challenges:
   opaque payload, and may hold a future cryptographically relevant quantum
   computer (CRQC) capable of breaking Pallas discrete logarithms.
 * A *spam or targeted-collision adversary* pays transaction fees to flood one
-  discovery tag or random tags with Variant 2 actions to force bucket
+  discovery tag or random tags with Variant 1 `(4, 1)` outputs to force bucket
   segmentation or increase span count.
 * A *network reorg or copy-paste adversary* triggers reorganizations up to node
   finality depth or copies a valid `vOpaquePayloads[i]` entry into an unrelated
@@ -272,9 +272,10 @@ address from computing `tag_0`.
 
 ## Fixed-length bundles and Kemeleon § 5.1 uniform payloads
 
-Under [^opaque-payloads] and [^hybrid-mlkem1024], every Variant 2 Ironwood
-action carries a fixed `1,690`-byte opaque payload with no bundle-level length
-prefix. Because raw FIPS 203 ML-KEM-1024 ciphertexts (`1,568` B) are
+Under [^opaque-payloads] and [^hybrid-mlkem1024], every Variant 1 `(4, 1)`
+`IronwoodJoinSplit` output carries a fixed `1,690`-byte opaque payload with no
+bundle-level length prefix (unpaired spends, such as inputs `2..9` of a `10×2`
+`KeySwitch10x2` JoinSplit, emit no outputs or payloads). Because raw FIPS 203 ML-KEM-1024 ciphertexts (`1,568` B) are
 statistically distinguishable from uniform random bytes due to compression
 modulo $q = 3{,}329$, hybrid outputs encode their ciphertext with Kemeleon
 § 5.1 rejection sampling (`Kemeleon.EncodeCtxtR`, `1,658` B [^kemeleon-02]),
@@ -292,8 +293,9 @@ solely of `encoded_ct(1,658) || tag(32)`. Making the discovery tag mandatory
 for all conforming senders (even scanning-only wallets) ensures PIR recipients
 never miss payments or change. Placing `encoded_ct` at byte offset `0` lets
 non-PIR wallets decode and trial-decapsulate `vOpaquePayloads[i][0..1658]`
-directly. Under the flat `5` logical-action fee per Action of
-[^opaque-payloads] ($1 + \lceil 1690 / 500 \rceil = 5$), PIR and non-PIR
+directly. Under the `+4` additional logical-action payload fee per output of
+[^opaque-payloads] ($\lceil 1690 / 500 \rceil = 4$, `5` marginal LA/output),
+PIR and non-PIR
 payments share one exact `1,690`-byte anonymity set. Optional `ZKR1` key
 registrations use `"ZKR1"(4) || ek(1,568) || 0x00^118` [^pki-pir] inside the
 same fixed `1,690`-byte slot; discovery indexers skip every `"ZKR1"`-prefixed
@@ -400,40 +402,47 @@ from the pre-switch viewing key).
 
 ## On-chain opaque payload encoding (fixed `1,690` bytes)
 
-Discovery-enabled payment actions ride in the NU9 Ironwood Variant 2 opaque
-payload vector `vOpaquePayloads` [^opaque-payloads] (fixed `1,690` bytes per
-Action, no bundle-level length prefix, `ZTxIdIrnPaylLeaf` / `ZTxIdIrnPaylList`
-digest commitments without a list length prefix; note that `1,690` bytes
-exceeds the earlier `1,600`-byte proposal by `90` bytes while saving `262`
-bytes relative to `1,952`-byte non-rejecting Kemeleon) with no cleartext type
-prefix:
+Discovery-enabled payment outputs ride in the NU9 Hinoki Ironwood Variant 1
+`(4, 1)` `IronwoodJoinSplit` opaque payload vector `vOpaquePayloads`
+[^opaque-payloads] (fixed `1,690` bytes per JoinSplit output in
+JoinSplit-then-output order, no bundle-level length prefix, `ZTxIdIrnPaylLeaf`
+/ `ZTxIdIrnPaylList` digest commitments without a list length prefix; unpaired
+spends such as inputs `2..9` of a `10×2` `KeySwitch10x2` JoinSplit emit no
+outputs or payloads, and retired pre-Hinoki variant 2 `(4, 2)` is rejected)
+with no cleartext type prefix:
 
 | Offset | Field | Length (bytes) | Encoding |
 | --- | --- | ---: | --- |
 | `0..1498` | `r` | 1,498 | Kemeleon § 5.1 `VectorEncodeR(u, 4)` (11,981-bit big-endian integer, top 3 bits of byte `0` randomized) [^kemeleon-02] |
 | `1498..1658` | `c_2` | 160 | `ByteEncode_5(Compress_5(v))` (256 5-bit coefficients, $1/105$ rejection on zeros) |
 | `1658..1690` | `tag` | 32 | Mandatory non-zero 256-bit discovery tag (`DiscoveryTag`) |
-| **Total** | | **1,690** | Fixed action `vOpaquePayloads[i]` length (`1,658` B encoded ciphertext + `32` B tag) |
+| **Total** | | **1,690** | Fixed JoinSplit output `vOpaquePayloads[i]` length (`1,658` B encoded ciphertext + `32` B tag) |
 
 Every discovery publisher tracks each block's starting global Ironwood
-commitment-tree size `trees.ironwood.size` and advances `action_pos` across
-coinbase (including any consensus-valid ordinary Variant 2 coinbase, which is
-skipped without failing block ingestion), Variant 0, Variant 2, and any
-unknown future `bundleVariant` bundles (skipped while advancing `action_pos`
-rather than stalling block ingestion) in strict `(tx_index, action_index)`
-order. For Variant `(4, 2)` wire framing (`n * 1,690` bytes with no length
-prefix), publishers and Enhance-compatible readers validate outer ZIP 248 maps
-and recompute the Variant-2 `txid` commitment using `ZTxIdIrnPaylLeaf`,
-`ZTxIdIrnPaylList`, and `ZTxIdIrnV2Effect`. For each non-coinbase Variant 2
-action:
+commitment-tree size `trees.ironwood.size` and advances `action_pos` (the
+global JoinSplit/output commitment-tree position) across
+coinbase (skipped for indexing while advancing `action_pos`), Variant 0
+`(4, 0)` Actions, Variant 1 `(4, 1)` `IronwoodJoinSplit` outputs (in
+JoinSplit-then-output order, with unpaired spends emitting no outputs or
+payloads), and any unknown future `bundleVariant` bundles (skipped while
+advancing `action_pos` rather than stalling block ingestion) in strict
+`(tx_index, action_index)` order, where `action_index` is the zero-based
+JoinSplit output position within the bundle. For Variant 1 `(4, 1)` wire
+framing (`n * 1,690` bytes for `n` total JoinSplit outputs with no length
+prefix), publishers and Enhance-compatible readers validate outer ZIP 248 maps,
+reject retired Variant `(4, 2)`, and recompute the Variant 1 `txid` commitment
+using `ZTxIdIrnPaylLeaf`, `ZTxIdIrnPaylList`, and `ZTxIdIrnJSpl_Hsh`
+[^opaque-payloads]. For each non-coinbase Variant 1 JoinSplit output:
 
-1. Reject any Variant 2 bundle whose action payload length is not `1,690` bytes.
-2. If `vOpaquePayloads[i][0..4] == "ZKR1"`, skip the action (still advancing
+1. Reject any Variant 1 bundle whose remaining payload bytes do not equal
+   `n * 1,690` bytes (`1,690` bytes per output).
+2. If `vOpaquePayloads[i][0..4] == "ZKR1"`, skip the output (still advancing
    `action_pos`), even if trailing bytes or FIPS 203 coefficients are malformed.
 3. Reject all-zero `tag` (`vOpaquePayloads[i][1658..1690] == 0x00^32`, ensuring
    no valid occupied slot can collide with an empty all-zero slot).
 4. Extract `encoded_kem_ct` (`0..1658`), `tag` (`1658..1690`),
-   `(height, tx_index, action_index)`, global `action_pos`, `nullifier`, `cmx`,
+   `(height, tx_index, action_index)`, global `action_pos`, paired JoinSplit
+   input `nullifier` (restarting at `0` per JoinSplit), `cmx`,
    `ephemeral_key`, and `encCiphertext[0..52]` into a `1,858`-byte
    `DiscoveryEntry`.
 
@@ -567,9 +576,9 @@ Each segment table uses the native P8 `reinspiring` `4k8` geometry:
 | `1658..1690` | `tag` | 32 | Mandatory non-zero 256-bit `DiscoveryTag` |
 | `1690..1694` | `height` | 4 | `u32` LE block height |
 | `1694..1698` | `tx_index` | 4 | `u32` LE non-coinbase transaction index |
-| `1698..1702` | `action_index` | 4 | `u32` LE Ironwood action index in bundle |
-| `1702..1710` | `action_pos` | 8 | `u64` LE global Ironwood note tree position |
-| `1710..1742` | `nullifier` | 32 | Action input nullifier |
+| `1698..1702` | `action_index` | 4 | `u32` LE Ironwood JoinSplit output index in bundle (JoinSplit-then-output order) |
+| `1702..1710` | `action_pos` | 8 | `u64` LE global Ironwood note commitment-tree output position |
+| `1710..1742` | `nullifier` | 32 | Paired JoinSplit input nullifier (restarting at `0` per JoinSplit) |
 | `1742..1774` | `cmx` | 32 | Extracted note commitment |
 | `1774..1806` | `ephemeral_key` | 32 | Ephemeral public key `ephemeralKey` |
 | `1806..1858` | `enc_ciphertext_prefix` | 52 | Compact `encCiphertext[0..52]` prefix |
@@ -851,9 +860,10 @@ Because every Ironwood discovery entry embeds a full `1,658`-byte Kemeleon
 § 5.1 encoded ML-KEM-1024 ciphertext (`1,858 B` total slot), a span seals at
 `2,048` entries (`12.5%` raw slot fill across `16,384` slots, `~80.1 KiB`
 prepared RAM per entry) to keep 64-seed overflow negligible. Under the fixed
-`1,690`-byte ZIP 317 fee policy coordinated with [^opaque-payloads]
-(`1 + ceil(1690 / 500) = 5 LA/action`, unchanged from `1,600` B and `1,952` B),
-each payment action costs `5,000` zatoshis under ZIP 2009 (`1,000 zat/LA`) or
+`1,690`-byte ZIP 317 fee policy in [^opaque-payloads] (`+4` additional logical
+actions per JoinSplit output from $\lceil 1690 / 500 \rceil = 4$, `5` marginal
+LA/output),
+each payment output costs `5,000` zatoshis under ZIP 2009 (`1,000 zat/LA`) or
 `25,000` zatoshis under currently active ZIP 317 (`5,000 zat/LA`). At sustained
 high shielded volume (`557` spans/day at ZIP 218 saturation, `57.02 ZEC/day`
 under ZIP 2009 or `285.12 ZEC/day` under active ZIP 317), Ironwood Discovery
@@ -904,8 +914,8 @@ PIR with zero compact blocks and zero `GetTransaction`.
 
 # Deployment
 
-This optional wallet extension requires activation of Opaque Action Payloads
-for Ironwood [^opaque-payloads]. Base ML-KEM-1024 wallets using direct trial
+This optional wallet extension requires activation of Opaque Output Payloads
+for Ironwood [^opaque-payloads] (Hinoki Variant 1 `(4, 1)` `IronwoodJoinSplit`). Base ML-KEM-1024 wallets using direct trial
 decapsulation work immediately without Discovery PIR. Hosts MAY be co-located
 with PKI Registry PIR (`/registry/v1`) and Enhance PIR (`/enhance/v1`) inside
 `pir-query-server`.
@@ -916,9 +926,11 @@ with PKI Registry PIR (`/registry/v1`) and Enhance PIR (`/enhance/v1`) inside
 The `ironwood-discovery-pir/v1` protocol, `4k8` bucket-row segment publisher,
 canonical `ironwood-hybrid-mlkem1024-v1` KDF, `ironwood-shared/store`
 publication store, and unified `pir-publisher` / `pir-query-server` host wiring
-are implemented as Draft PRs in `valargroup/wallet-pir`:
+are implemented for fixed `1,690`-byte Hinoki Variant 1 `(4, 1)`
+`IronwoodJoinSplit` outputs (`1,858`-byte `DiscoveryEntry`) as Draft PRs in
+`valargroup/wallet-pir`:
 
-* <https://github.com/valargroup/wallet-pir/pull/497> (`zakura-server-chain` NU9 decoding + `action_pos`)
+* <https://github.com/valargroup/wallet-pir/pull/497> (`zakura-server-chain` NU9 Variant 1 JoinSplit decoding + `action_pos`)
 * <https://github.com/valargroup/wallet-pir/pull/498> (`ironwood-shared` protocol + `store`)
 * <https://github.com/valargroup/wallet-pir/pull/499> (`ironwood-publisher` bucket-row & PKI publisher)
 * <https://github.com/valargroup/wallet-pir/pull/500> (`pir-publisher` & `pir-query-server` host integration)
@@ -926,9 +938,9 @@ are implemented as Draft PRs in `valargroup/wallet-pir`:
 
 # Test Vectors
 
-The reference implementation (currently targeting the earlier `1,600`-byte /
-`1,768`-byte `DiscoveryEntry` prototype; pending update to `1,690`-byte
-Kemeleon § 5.1 payloads and `1,858`-byte `DiscoveryEntry`) includes
+The reference implementation (`valargroup/wallet-pir` PRs #497–#500, targeting
+fixed `1,690`-byte Hinoki Variant 1 `(4, 1)` `IronwoodJoinSplit` payloads and
+`1,858`-byte `DiscoveryEntry`) includes
 deterministic test coverage for:
 
 * Fixed `1,690`-byte `ZTxIdIrnPaylLeaf` / `ZTxIdIrnPaylList` (no length
@@ -989,11 +1001,10 @@ entries at `height = 100`, `tx_index = 0..10`, `action_index = 0`,
 * **Multi-year v2 archive tier.** Define a compact cold-tier archive format for
   compacting large numbers of `"final"` spans once map chunks grow beyond
   convenient mobile sync budgets.
-* **Prefix-free `1,690`-byte payment payloads vs. ZKR1 magic and parent consensus length.**
-  Coordinate updating [^opaque-payloads] (`zcash/zips#1605`) to `1,690` bytes
-  (`90` bytes above `1,600` B; `262` bytes below `1,952` B) and reserving
-  `"ZKR1"` with `0x00^118` trailer versus explicit namespace separation as
-  future opaque payload schemes emerge.
+* **Prefix-free `1,690`-byte payment payloads vs. ZKR1 magic.**
+  Evaluate reserving `"ZKR1"` with `0x00^118` trailer versus explicit namespace
+  separation as future opaque payload schemes emerge inside the fixed
+  `1,690`-byte Variant 1 JoinSplit payloads of [^opaque-payloads].
 * **ZIP 316 receiver and UIVK typecode registration (provisional `0x05` / `PQHybridIronwood`).**
   Provisional receiver typecode `0x05` (`PQHybridIronwood`) is currently
   unassigned in ZIP 316 [^zip-0316] and is NOT assigned unilaterally here;
@@ -1040,9 +1051,9 @@ entries at `height = 100`, `tx_index = 0..10`, `action_index = 0`,
 
 [^zip-0333]: [ZIP 333: Account-Level Receiver Discovery](zip-0333.md)
 
-[^opaque-payloads]: [Draft ZIP: Opaque Action Payloads for Ironwood](https://github.com/zcash/zips/pull/1605)
+[^opaque-payloads]: [Draft ZIP: Opaque Output Payloads for Ironwood](https://github.com/zcash/zips/pull/1605)
 
-[^lwp-opaque-payloads]: [Draft ZIP: Light Client Protocol Extensions for Ironwood Opaque Action Payloads and Recovery Witnesses](draft-ford-lightwallet-ironwood-opaque-payloads.md)
+[^lwp-opaque-payloads]: [Draft ZIP: Light Client Protocol Extensions for Ironwood Opaque Output Payloads and Recovery Witnesses](draft-ford-lightwallet-ironwood-opaque-payloads.md)
 
 [^hybrid-mlkem1024]: [Draft ZIP: Hybrid ML-KEM-1024 Note Encryption for Ironwood](draft-ford-ironwood-hybrid-mlkem1024.md)
 
