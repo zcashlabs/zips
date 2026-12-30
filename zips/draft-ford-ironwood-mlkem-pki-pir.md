@@ -21,7 +21,8 @@ and "bundle variant" are to be interpreted as described in ZIP 248 [^zip-0248].
 The term "*Ironwood pool*" is to be interpreted as described in ZIP 229
 [^zip-0229]. The terms "opaque payload", "opaque payload bytes", and
 "discovery metadata" are to be interpreted as described in the draft Opaque
-Action Payloads for Ironwood ZIP [^opaque-payloads].
+Output Payloads for Ironwood ZIP [^opaque-payloads] (Hinoki Ironwood variant 1
+`(4, 1)` `IronwoodJoinSplit`).
 
 The notation `||` denotes byte concatenation. For non-negative integers $a$
 and $b > 0$, $\lfloor a / b \rfloor$ denotes integer floor division and
@@ -55,7 +56,9 @@ Canonical rank
 
 : The zero-based 32-bit unsigned integer $\mathsf{rank\_index}$ assigned to
   each distinct valid encapsulation key in earliest canonical blockchain
-  appearance order $(\mathsf{height}, \mathsf{tx\_index}, \mathsf{action\_index})$.
+  appearance order $(\mathsf{height}, \mathsf{tx\_index}, \mathsf{action\_index})$,
+  where $\mathsf{action\_index}$ is the zero-based JoinSplit output position in
+  JoinSplit-then-output order (unpaired spends emit no outputs or payloads).
 
 Short PQ receiver
 
@@ -110,12 +113,12 @@ plain key lookups reveal whom a sender intends to pay.
 This ZIP specifies an optional Phase-2 wallet extension: a deterministic,
 chain-derived public key registry and single-server Private Information
 Retrieval (PIR) lookup protocol (`/registry/v1`) riding on the fixed
-`1,690`-byte Opaque Action Payloads for Ironwood [^opaque-payloads] (carrying
-a `1,658`-byte Kemeleon § 5.1 ciphertext plus a mandatory `32`-byte discovery
-tag for payments [^hybrid-mlkem1024]; `90` bytes above the earlier `1,600`-byte
-proposal and `262` bytes below `1,952` bytes):
+`1,690`-byte Opaque Output Payloads for Ironwood [^opaque-payloads] (Hinoki
+Ironwood variant 1 `(4, 1)` `IronwoodJoinSplit`, carrying a `1,658`-byte
+compact Kemeleon § 5.1 ciphertext plus a mandatory `32`-byte discovery tag for
+payments [^hybrid-mlkem1024]):
 
-* **Chain-derived ek-only publication (ZKR1).** Registration actions carry
+* **Chain-derived ek-only publication (ZKR1).** Registration outputs carry
   `"ZKR1"(4) || ek(1,568) || 0x00^118` (`1,690` bytes) inside
   `vOpaquePayloads`. Ironwood receivers
   $(\underline{\mathsf{d}}, \underline{\mathsf{pk_d}})$ are never published
@@ -165,9 +168,10 @@ ZIP 2005 [^zip-2005] provides quantum recoverability of funds, but does not
 protect note confidentiality against such an adversary.
 
 Deriving note encryption keys from a hybrid of ECDH and ML-KEM-1024 [^fips-203]
-addresses harvest-now-decrypt-later confidentiality, and Opaque Action Payloads
-for Ironwood [^opaque-payloads] provides a fixed `1,690`-byte per-action opaque
-payload (`vOpaquePayloads`, with no per-bundle length prefix) for carrying
+addresses harvest-now-decrypt-later confidentiality, and Opaque Output Payloads
+for Ironwood [^opaque-payloads] provides a fixed `1,690`-byte per-output opaque
+payload (`vOpaquePayloads` in Hinoki Variant 1 `(4, 1)` `IronwoodJoinSplit`
+bundles, with no per-bundle length prefix) for carrying
 Kemeleon § 5.1 obfuscated KEM ciphertexts (`1,658` bytes) plus mandatory
 `32`-byte discovery tags without fixing a scheme in consensus. Base ML-KEM-1024
 works with zero extra infrastructure by embedding $\underline{\mathsf{ek}}$
@@ -284,12 +288,12 @@ that address to recognize first contacts to it.
 
 ## Registration transaction isolation
 
-As noted in Opaque Action Payloads for Ironwood [^opaque-payloads], opaque
+As noted in Opaque Output Payloads for Ironwood [^opaque-payloads], opaque
 payload bytes are public, and cleartext prefixes fingerprint transactions. A
-`ZKR1` registration action is intentionally public, whereas payment actions are
-private. Mixing a `ZKR1` registration action into a payment transaction would
+`ZKR1` registration output is intentionally public, whereas payment outputs are
+private. Mixing a `ZKR1` registration output into a payment transaction would
 link the payment directly to the registered key. Wallets MUST NOT include a
-`ZKR1` registration action in a transaction that pays the registrant or spends
+`ZKR1` registration output in a transaction that pays the registrant or spends
 notes linked to the registrant (see [^pq-onboarding]).
 
 ## Network metadata and reaction attacks
@@ -310,7 +314,7 @@ discovery spans on a fixed schedule independent of observed traffic.
   values, and `session_id` identifiers for a given canonical anchor height.
 * On-chain key registrations MUST NOT publish
   $(\underline{\mathsf{d}}, \underline{\mathsf{pk_d}})$ and MUST NOT require
-  a consensus change beyond Opaque Action Payloads for Ironwood
+  a consensus change beyond Opaque Output Payloads for Ironwood
   [^opaque-payloads].
 * Resolving an uncached short PQ receiver MUST require exactly one PIR query
   independent of total registry size (up to $2^{32}$ keys).
@@ -428,13 +432,15 @@ encapsulation fails.
 
 ## On-chain registration encoding (`ZKR1`)
 
-Key registrations are carried in non-coinbase NU9 Ironwood opaque-payload
-bundles [^opaque-payloads] (`bundleType = 4`, regtest placeholder
-`bundleVariant = 2`, branch ID `0x3d9f4c21`), where every action carries a
-fixed `1,690`-byte entry in `vOpaquePayloads` with no bundle-level length
-prefix (reconciled to Kemeleon § 5.1 `1,658`-byte ciphertexts plus `32`-byte
-mandatory discovery tags in [^hybrid-mlkem1024]). Each registration action
-encodes one key:
+Key registrations are carried in non-coinbase NU9 Hinoki Ironwood Variant 1
+`(4, 1)` `IronwoodJoinSplit` bundles [^opaque-payloads] (`bundleType = 4`,
+`bundleVariant = 1`, branch ID `0x3d9f4c21`), where every JoinSplit output
+carries a fixed `1,690`-byte entry in `vOpaquePayloads` in JoinSplit-then-output
+order with no bundle-level length prefix (reconciled to compact Kemeleon § 5.1
+`1,658`-byte ciphertexts plus `32`-byte mandatory discovery tags in
+[^hybrid-mlkem1024]; unpaired spends such as inputs `2..9` of a `10×2`
+`KeySwitch10x2` JoinSplit emit no outputs or payloads, and retired pre-Hinoki
+variant 2 `(4, 2)` is rejected). Each registration output encodes one key:
 
 | Bytes | Field | Value / Type | Description |
 |------:|-------|--------------|-------------|
@@ -446,15 +452,18 @@ The strict 118-byte trailing zero check separates `ZKR1` registrations from
 uniform `1,690`-byte payment discovery payloads (`encoded_ct(1,658) || tag(32)`)
 with a $2^{-976}$ random collision probability (combined with the 4-byte
 `"ZKR1"` magic). A batch registration transaction carries $1 \le k \le 8$ `ZKR1`
-actions in a single dedicated bundle. Wallets SHOULD sort keys in ascending
+outputs across `2×2` or `5×5` payment JoinSplits in a single dedicated bundle
+(any unused padding outputs carry uniform dummy payloads). Wallets SHOULD sort keys in ascending
 lexicographical order of $\underline{\mathsf{D}}$ to avoid leaking submission
 arrival order.
 
-Publishers scan every non-coinbase Ironwood Variant 2 bundle starting at
-`activation_height` in canonical `(height, tx_index, action_index)` order
-(skipping coinbase transactions cleanly without stalling block ingestion even
-if consensus accepts an ordinary Variant 2 coinbase) and apply the following
-deterministic rules to each `1,690`-byte entry `vOpaquePayloads[i]`:
+Publishers scan every non-coinbase Hinoki Ironwood Variant 1 `(4, 1)`
+`IronwoodJoinSplit` bundle starting at `activation_height` in canonical
+`(height, tx_index, action_index)` order—where `action_index` is the zero-based
+JoinSplit output position in JoinSplit-then-output order and unpaired spends
+emit no outputs or payloads (skipping coinbase transactions cleanly without
+stalling block ingestion)—and apply the following deterministic rules to each
+`1,690`-byte entry `vOpaquePayloads[i]`:
 
 1. If `vOpaquePayloads[i]` does not begin with `"ZKR1"`, ignore it silently.
 2. If its first 4 bytes equal `"ZKR1"` and trailing bytes `1572..1690` are not
@@ -822,33 +831,35 @@ the need for `recovery_epoch` counters or `HTTP 410` invalidation flows.
 Each prepared `32 MiB` native P8 `reinspiring` table occupies approximately
 `160.17 MiB` of resident server memory (`~8.01 KiB` per registered key across
 `20,480` keys, a `5.23x` amplification over the 1,568-byte key). Under the
-fixed `1,690`-byte ZIP 317 fee policy coordinated with [^opaque-payloads]
-(flat `5` logical actions per Action: $1 + \lceil 1690 / 500 \rceil = 5$,
-unchanged from both `1,600` bytes and `1,952` bytes), the fee depends on
+fixed `1,690`-byte ZIP 317 fee policy in [^opaque-payloads] (`+4` additional
+logical actions per JoinSplit output from $\lceil 1690 / 500 \rceil = 4$,
+yielding `5` marginal logical actions per output including `1` base unit per
+output), the fee depends on
 the active marginal fee per logical action (`1,000 zat/LA` under ZIP 2009
 [^zip-2009], vs. `5,000 zat/LA` under currently active ZIP 317 prior to
 ZIP 2009 activation):
 
-* **Per `ZKR1` action (incremental):** `5 LA` = `5,000` zatoshis (ZIP 2009)
+* **Per `ZKR1` output (marginal):** `5 LA` = `5,000` zatoshis (ZIP 2009)
   or `25,000` zatoshis (active ZIP 317).
-* **Solo self-funded `ZKR1` transaction (2 Ironwood actions: funding/change
+* **Solo self-funded `ZKR1` transaction (one `2×2` JoinSplit: funding/change
   plus registration):** `10 LA` = `10,000` zatoshis (ZIP 2009) or `50,000`
   zatoshis (active ZIP 317).
-* **8-action `ZKR1` batch bundle:** `40 LA` = `40,000` zatoshis (ZIP 2009) or
-  `200,000` zatoshis (active ZIP 317); with one additional shielded
-  funding/change action, `45 LA` = `45,000` zatoshis (ZIP 2009) or `225,000`
-  zatoshis (active ZIP 317).
+* **8-output `ZKR1` batch (excluding JoinSplit shape rounding):** `40 LA` =
+  `40,000` zatoshis (ZIP 2009) or `200,000` zatoshis (active ZIP 317); with one
+  additional shielded funding/change output, `45 LA` = `45,000` / `225,000`
+  zatoshis (in practice packed into `2×2` and `5×5` JoinSplits, e.g., two `5×5`
+  JoinSplits = `10` outputs = `50 LA`).
 * **1,000,000 spam keys (`+7.64 GiB` of permanent PIR server RAM):** `50 ZEC`
   (ZIP 2009) or `250 ZEC` (active ZIP 317) under conventional fee policy (`5 ZEC`
   / `25 ZEC` per 100,000 users), or `0 ZEC` for a colluding miner because
   ZIP 317 is not enforced by consensus.
-* **ZIP 218 saturation (330 Ironwood actions/block at 25 s spacing):** up to
+* **ZIP 218 saturation (330 Ironwood outputs/block at 25 s spacing):** up to
   1,140,480 keys per day (`~8.71 GiB/day`, `~3.10 TiB/year` of permanent PKI
   PIR RAM) at `57.02 ZEC/day` (ZIP 2009) or `285.12 ZEC/day` (active ZIP 317).
 
 By contrast, Payment Discovery PIR spans are ephemeral and can be expired once
 old spans fall outside the wallet sync window. Relying on ZIP 317 directly
-requires no additional consensus rule beyond Opaque Action Payloads for
+requires no additional consensus rule beyond Opaque Output Payloads for
 Ironwood. Whether miner-bypassed stuffing warrants any future consensus-level
 bound remains an open operational question (see [Open Issues]).
 
@@ -889,12 +900,12 @@ bound remains an open operational question (see [Open Issues]).
 
 # Deployment
 
-This optional Phase-2 extension requires activation of Opaque Action Payloads
-for Ironwood [^opaque-payloads] (which builds on ZIP 248 v7 transactions
-[^zip-0248]). Base ML-KEM-1024 wallets using full public keys in addresses can
+This optional Phase-2 extension requires activation of Opaque Output Payloads
+for Ironwood [^opaque-payloads] (Hinoki Variant 1 `(4, 1)` `IronwoodJoinSplit`
+on ZIP 248 v7 transactions [^zip-0248]). Base ML-KEM-1024 wallets using full public keys in addresses can
 deploy ahead of PKI Registry PIR without waiting for `/registry/v1` hosts. No
 additional consensus upgrade is required to deploy `/registry/v1` and
-`/discovery/v1` on regtest or Testnet once NU9 opaque-payload bundles are
+`/discovery/v1` on regtest or Testnet once NU9 Variant 1 JoinSplit bundles are
 available, unless a consensus-enforced registration burn or cap is adopted
 separately. Wallets MUST NOT display short PQ receivers before at least one
 independent query host is operational on the target network and a ZIP 316
@@ -907,11 +918,11 @@ The PKI Registry (`/registry/v1`), Payment Discovery PIR (`/discovery/v1`,
 `ironwood-discovery-pir/v1`), NU9 `BLAKE2b-256` opaque payload commitments
 (`ZTxIdIrnPaylLeaf` / `ZTxIdIrnPaylList`, without length prefix), native P8
 `reinspiring` HTTP hosts/clients, and `ironwood-shared/store` publication store
-are implemented as Draft PRs in `valargroup/wallet-pir` (currently targeting
-the earlier `1,600`-byte layout; pending update to `1,690` bytes and `0x00^118`
-`ZKR1` trailers):
+are implemented for fixed `1,690`-byte Hinoki Variant 1 `(4, 1)`
+`IronwoodJoinSplit` payloads and `0x00^118` `ZKR1` trailers as Draft PRs in
+`valargroup/wallet-pir`:
 
-* <https://github.com/valargroup/wallet-pir/pull/497> (`zakura-server-chain` NU9 decoding)
+* <https://github.com/valargroup/wallet-pir/pull/497> (`zakura-server-chain` NU9 Variant 1 JoinSplit decoding)
 * <https://github.com/valargroup/wallet-pir/pull/498> (`ironwood-shared` protocol and `store`)
 * <https://github.com/valargroup/wallet-pir/pull/499> (`ironwood-publisher` PKI and Discovery publisher)
 * <https://github.com/valargroup/wallet-pir/pull/500> (`pir-publisher` and `pir-query-server` host integration)
@@ -922,8 +933,8 @@ the earlier `1,600`-byte layout; pending update to `1,690` bytes and `0x00^118`
 The reference implementation includes deterministic test coverage for:
 
 * Fixed `1,690`-byte opaque-payload digest vectors (`ZTxIdIrnPaylLeaf` /
-  `ZTxIdIrnPaylList` without length prefix; **TODO:** regenerate `1,690`-byte
-  vectors in `ironwood-shared` from the earlier `1,600`-byte fixtures), plus
+  `ZTxIdIrnPaylList` without length prefix, verified against
+  `zakura-core/common#1456` frozen Variant 1 JoinSplit vectors), plus
   single-payload authentication via sibling individual payload hashes.
 * FIPS 203 § 7.2 modulus boundary checks across all 1,024 coefficients
   ($c = 3328$ accepted, $c = 3329$ rejected) and `ZKR1` (`0x00^118` trailer) /
@@ -952,8 +963,9 @@ constructed by `make_valid_ek(1)` where 12-bit coefficient pairs use
 
 # Open Issues
 
-* **Miner-bypassed PKI DRAM stuffing.** The flat `5` logical-action fee policy
-  in [^opaque-payloads] prices each incremental `ZKR1` action at `5,000`
+* **Miner-bypassed PKI DRAM stuffing.** The `+4` additional logical-action
+  payload fee policy (`5` marginal LA/output) in [^opaque-payloads] prices each
+  marginal `ZKR1` output at `5,000`
   zatoshis (`50 ZEC` per million spam keys) under ZIP 2009 (`1,000 zat/LA`), or
   `25,000` zatoshis (`250 ZEC` per million spam keys) under currently active
   ZIP 317 (`5,000 zat/LA`), with zero extra consensus changes. Evaluate whether
@@ -971,11 +983,6 @@ constructed by `make_valid_ek(1)` where 12-bit coefficient pairs use
   receiver / 96-byte hybrid UIVK item in [^hybrid-mlkem1024]), including rules
   preventing co-inclusion with legacy ECDH-only Ironwood receivers in the same
   Unified Address.
-* **Parent consensus payload length alignment (`1,690` bytes).** Coordinate
-  updating Opaque Action Payloads for Ironwood [^opaque-payloads]
-  (`zcash/zips#1605`) to `1,690` bytes (`90` bytes above `1,600` B; `262` bytes
-  below `1,952` B) to match Kemeleon § 5.1 [^kemeleon-02] plus the mandatory
-  `32`-byte discovery tag.
 * **PIR profile agility.** Specify how a future PIR profile or registration
   version (`ZKR2`) activates at an explicit block height without invalidating
   existing `"final"` v1 tables.
@@ -1019,7 +1026,7 @@ constructed by `make_valid_ek(1)` where 12-bit coefficient pairs use
 
 [^zip-2009]: [ZIP 2009: Reduce Marginal Fee to 1000 Zatoshis and Raise the Weight Ratio Cap to 10](zip-2009.md)
 
-[^opaque-payloads]: [Draft ZIP: Opaque Action Payloads for Ironwood](https://github.com/zcash/zips/pull/1605)
+[^opaque-payloads]: [Draft ZIP: Opaque Output Payloads for Ironwood](https://github.com/zcash/zips/pull/1605)
 
 [^hybrid-mlkem1024]: [Draft ZIP: Hybrid ML-KEM-1024 Note Encryption for Ironwood](draft-ford-ironwood-hybrid-mlkem1024.md)
 
