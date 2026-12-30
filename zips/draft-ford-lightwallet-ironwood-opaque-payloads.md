@@ -1,5 +1,5 @@
     ZIP: Unassigned
-    Title: Light Client Protocol Extensions for Ironwood Opaque Action Payloads
+    Title: Light Client Protocol Extensions for Ironwood Opaque Action Payloads and Recovery Witnesses
     Owners: Ryan Quinn Ford <ryan@zcashlabs.com>
     Status: Draft
     Category: Standards / Ecosystem
@@ -9,7 +9,7 @@
 
 # Terminology
 
-The key words "MUST", "MUST NOT", "SHOULD", and "MAY" in this document are to
+The key words "MUST", "MUST NOT", "SHOULD", "RECOMMENDED", and "MAY" in this document are to
 be interpreted as described in BCP 14 [^BCP14] when, and only when, they appear
 in all capitals.
 
@@ -29,52 +29,65 @@ This document defines the following terms:
 Light wallet server
 :   A proxy server (in ZIP 307 [^zip-0307] terminology) implementing the
     `CompactTxStreamer` gRPC service defined in `lightwallet-protocol`
-    [^lightwallet-protocol], serving compact blocks and raw transactions.
+    [^lightwallet-protocol], serving compact blocks, raw transactions, and optionally `ztreamer.recovery.Recovery`.
 
 Opaque payload entry
-:   One fixed 1,952-byte entry `vOpaquePayloads[i]` corresponding to action
-    `i` of an Ironwood opaque-payload bundle [^opaque-payloads].
+:   One fixed 1,690-byte entry `vOpaquePayloads[i]` corresponding to action
+    `i` of an Ironwood opaque-payload bundle [^opaque-payloads] (`1,658`-byte
+    Kemeleon § 5.1 ciphertext plus `32`-byte discovery tag [^hybrid-mlkem1024]).
+
+Recovery tree
+:   Rehashed Merkle tree over a shielded pool's notes `(cmx, nullifier, position)`
+    in block order (including coinbase) for Ironwood JoinSplit and recovery proofs.
+
+Recovery witness
+:   Merkle path authenticating a wallet's note in its pool's recovery tree against a trusted root.
 
 
 # Abstract
 
 This ZIP specifies additive extensions to `lightwallet-protocol`
-[^lightwallet-protocol] for the fixed 1,952-byte Ironwood opaque action
+[^lightwallet-protocol] for the fixed 1,690-byte Ironwood opaque action
 payloads defined in Opaque Action Payloads for Ironwood [^opaque-payloads]. It
 builds on Light Client Protocol Extensions for Post-Quantum Transparent Outputs
 [^lwp-pq-transparent], assigning field numbers relative to
-`lightwallet-protocol` v0.7.0.
+`lightwallet-protocol` v0.7.0 and `zcashlabs/lightwallet-protocol` PR #4 [^lwp-pr-4].
 
 The specification adds `CompactBlock.ironwoodOpaquePayloadsIncluded` (field
-`9`), `CompactTx.ironwoodOpaquePayloads` (field `12`),
-`CompactTx.ironwoodBundleVariant` (field `13`),
+`9`), `CompactTx.ironwoodOpaquePayloads` (field `14`),
+`CompactTx.ironwoodBundleVariant` (field `15`),
 `PoolType.IRONWOOD_OPAQUE_PAYLOADS` (value `6`), and
-`LightdInfo.ironwoodOpaquePayloadSupport` (field `21`). Existing clients keep
+`LightdInfo.ironwoodOpaquePayloadSupport` (field `22`). Existing clients keep
 the empty-filter pool default and see no `ironwoodOpaquePayloads` in default
 `GetBlockRange` or unary `GetBlock` responses, while `ironwoodBundleVariant` is
 populated as an additive field when supported. Clients that scan opaque-payload
 bundles verify `ironwoodOpaquePayloadSupport` and opt into
 `PoolType.IRONWOOD_OPAQUE_PAYLOADS` on `GetBlockRange` and `GetMempoolTx`,
-receiving one 1,952-byte entry per action aligned 1:1 with
+receiving one 1,690-byte entry per action aligned 1:1 with
 `CompactTx.ironwoodActions`, together with explicit per-block inclusion and
 per-transaction variant markers.
+
+It also specifies recovery-witness support via the separate
+`ztreamer.recovery.Recovery` gRPC service (`GetRecoveryTreeState`,
+`GetRecoverySectionRoots`) and `/recovery-witness/v1` HTTP PIR routes for
+private, root-verified retrieval of 256-note Ironwood witness groups.
 
 
 # Motivation
 
 Opaque Action Payloads for Ironwood [^opaque-payloads] attaches a fixed
-1,952-byte opaque entry to every action of an Ironwood opaque-payload bundle so
+1,690-byte opaque entry to every action of an Ironwood opaque-payload bundle so
 wallet standards such as Hybrid ML-KEM-1024 Note Encryption for Ironwood
 [^hybrid-mlkem1024] can carry post-quantum key-encapsulation data outside the
 zero-knowledge circuit. A compact Ironwood action carries only 148 bytes of raw
 field contents (`nullifier`, `cmx`, `ephemeralKey`, and the first 52 bytes of
 `encCiphertext`), or 159 bytes after protobuf field encoding. Because it has no
-field for the action's 1,952-byte opaque payload, a light client cannot run
+field for the action's 1,690-byte opaque payload, a light client cannot run
 compact trial decryption without fetching full transactions.
 
-Attaching 1,952 bytes to every action increases raw compact action contents by
-roughly 14.2×, from 148 bytes to 2,100 bytes per action (or from 159 bytes to
-2,114 bytes on the protobuf wire before transaction-level metadata). Including
+Attaching 1,690 bytes to every action increases raw compact action contents by
+roughly 12.4×, from 148 bytes to 1,838 bytes per action (or from 159 bytes to
+1,852 bytes on the protobuf wire before transaction-level metadata). Including
 opaque payloads unconditionally in default `GetBlockRange` responses or in unary
 `GetBlock` responses would impose that bandwidth cost on clients that do not
 scan opaque-payload bundles. Clients therefore need a separate opt-in pool
@@ -89,6 +102,12 @@ conforming to [^lwp-pq-transparent] reject unrecognized values with
 incomplete index could mistake an empty `ironwoodOpaquePayloads` list for an
 absence of opaque-payload transactions.
 
+Spending or recovering Ironwood notes also requires a recovery-tree Merkle path.
+Rebuilding the tree from compact blocks costs linear bandwidth for PIR wallets
+[^payment-discovery], while querying a note position directly leaks ownership.
+Separating canonical root distribution (`ztreamer.recovery`) from private
+256-note group PIR (`/recovery-witness/v1`) avoids both.
+
 
 # Privacy Implications
 
@@ -101,7 +120,7 @@ but not which actions matched.
 
 Compact 52-byte trial decryption omits the 16-byte Poly1305 authentication tag
 and the memo, so wallets must fetch the full transaction via `GetTransaction`
-to confirm a candidate match. Because `GetTransaction` takes an explicit
+to confirm a candidate match (or privately via Enhance PIR [^payment-discovery]). Because `GetTransaction` takes an explicit
 transaction identifier, ordinary follow-up lookups reveal the requested `txid`
 to the responding server. Deferring or batching lookups alters timing
 correlation only, and routing through an anonymizing transport hides the
@@ -110,6 +129,21 @@ wallet's network identity rather than the queried `txid`.
 Private selective retrieval of opaque payloads without downloading every
 payload in a scanned range, as well as authenticated inclusion proofs linking
 compact payloads to block headers, are outside the scope of this ZIP.
+
+## Recovery-witness privacy
+
+`ztreamer.recovery` RPCs take only a block height or hash, revealing sync height
+but not individual notes. Under the honest-query-server P8 PIR model, each
+`/recovery-witness/v1/query` hides the requested 256-note group `g` within the
+served table, and power-of-two batch padding limits batch-size leakage.
+
+* **Metadata and retries.** Servers observe network address, query count,
+  `table_id`, timing, and `410 Gone` retries (no-logging rule in [Recovery-witness HTTP routes and error behavior]).
+* **Group-fill timing.** Querying on every block leaks ownership in a newly
+  filled 256-note group (lazy-fetch recommendation in [Client Merkle verification procedure]).
+* **Table-ID fingerprinting.** A dishonest server can serve a unique `table_id`
+  per wallet (clients do not verify `data_sha256`), though Merkle verification
+  still blocks forged witness paths.
 
 
 # Requirements
@@ -124,12 +158,17 @@ default-false capability flag backed by verified complete coverage, and must
 reject unsupported `IRONWOOD_OPAQUE_PAYLOADS` requests rather than silently
 omitting payloads.
 
-Every served opaque-payload entry must be exactly 1,952 bytes and align 1:1
+Every served opaque-payload entry must be exactly 1,690 bytes and align 1:1
 with `CompactTx.ironwoodActions` for the same transaction, provisionally
 pending Hinoki `IronwoodJoinSplit` compact formatting. Both compact scanning
 and mempool streaming must work over existing `CompactTxStreamer` RPC methods,
 allowing clients to verify range completeness and confirm candidate matches
 against the full v7 transaction.
+
+Recovery-witness support must keep `ztreamer.recovery` outside
+`cash.z.wallet.sdk.rpc`, serve canonical roots and finalized section snapshots
+over gRPC and 256-note witness groups over `/recovery-witness/v1` (with health
+probes off the public listener), and require root-verified checks on all rows.
 
 
 # Non-requirements
@@ -141,7 +180,7 @@ Wallet-level cryptography and policy (note encryption, key derivation,
 encapsulation key validation, receiver encodings, and downgrade refusal rules
 in standards such as [^hybrid-mlkem1024]), consensus validation of
 opaque-payload commitments (ZIP 248 [^zip-0248] and [^opaque-payloads]),
-Private Information Retrieval (PIR), and authenticated inclusion proofs are
+PKI [^pki-pir] and Payment Discovery PIR [^payment-discovery], and authenticated inclusion proofs are
 also outside the scope of this ZIP.
 
 
@@ -153,10 +192,10 @@ This specification defines additive extensions to `compact_formats.proto` and
 `service.proto` (package `cash.z.wallet.sdk.rpc`) in `lightwallet-protocol`
 [^lightwallet-protocol]. Field numbers are assigned relative to
 `lightwallet-protocol` v0.7.0 and Light Client Protocol Extensions for
-Post-Quantum Transparent Outputs [^lwp-pq-transparent]. Servers supporting
+Post-Quantum Transparent Outputs [^lwp-pq-transparent], and `zcashlabs/lightwallet-protocol` PR #4 [^lwp-pr-4] (which reserves `CompactTx.orchardSpendNullifiers = 12`, `ironwoodSpendNullifiers = 13`, and `LightdInfo.pqShieldedSupport = 21`, so this ZIP assigns `14`/`15` and `22`; PR #3 [^lwp-pr-3] must be renumbered accordingly). Servers supporting
 these extensions target ZIP 248 [^zip-0248] v7 transactions with
-`nVersionGroupId = 0x8787A320` and the fixed 1,952-byte Ironwood opaque-payload
-layout of [^opaque-payloads]. The 1:1 alignment with
+`nVersionGroupId = 0x8787A320` and the fixed `1,690`-byte Ironwood opaque-payload
+layout (`1,658`-byte Kemeleon § 5.1 ciphertext plus `32`-byte discovery tag [^hybrid-mlkem1024], coordinated with [^opaque-payloads]). The 1:1 alignment with
 `CompactTx.ironwoodActions` specified below is provisional pending Hinoki
 `IronwoodJoinSplit` compact formatting (see [^opaque-payloads] and
 [Open questions]).
@@ -188,16 +227,16 @@ rather than failing block ingestion.
 
 ## Capability discovery
 
-`LightdInfo` in `service.proto` adds field `21`:
+`LightdInfo` in `service.proto` adds field `22` (following `pqShieldedSupport = 21` in [^lwp-pr-4]):
 
 ```protobuf
 message LightdInfo {
-    // Existing fields 1..20 unchanged.
-    bool ironwoodOpaquePayloadSupport = 21;
+    // Existing fields 1..20 unchanged; field 21 is pqShieldedSupport (PR #4).
+    bool ironwoodOpaquePayloadSupport = 22;
 }
 ```
 
-A server MUST set `ironwoodOpaquePayloadSupport` (field `21`) to `true` if and
+A server MUST set `ironwoodOpaquePayloadSupport` (field `22`) to `true` if and
 only if `GetBlockRange` and `GetMempoolTx` have verified complete coverage and
 serve `CompactTx.ironwoodOpaquePayloads` and
 `CompactBlock.ironwoodOpaquePayloadsIncluded` for all v7 Ironwood
@@ -210,7 +249,7 @@ Before sending `PoolType.IRONWOOD_OPAQUE_PAYLOADS`, or trusting an empty
 `GetLightdInfo`, verify that `ironwoodOpaquePayloadSupport` is `true`, and
 confirm that `LightdInfo.chainName` matches its expected network (and when
 `chainName` is `"test"`, confirm the genesis block hash via block 1's
-`prevHash`, as in [^lwp-pq-transparent]).
+`prevHash`, as in [^lwp-pq-transparent]). Clients tracking NU9 Orchard or Ironwood spends MUST also verify `LightdInfo.pqShieldedSupport` (field `21`) per [^lwp-pr-4].
 
 ## Compact block and transaction fields
 
@@ -235,21 +274,21 @@ coverage, `ironwoodOpaquePayloadsIncluded` MUST be `false`.
 
 ### `CompactTx.ironwoodOpaquePayloads` and `ironwoodBundleVariant`
 
-`CompactTx` in `compact_formats.proto` adds fields `12` and `13`:
+`CompactTx` in `compact_formats.proto` adds fields `14` and `15` (following `orchardSpendNullifiers = 12` and `ironwoodSpendNullifiers = 13` in [^lwp-pr-4]):
 
 ```protobuf
 message CompactTx {
-    // Existing fields 1..11 unchanged.
-    repeated bytes ironwoodOpaquePayloads = 12;
-    uint32 ironwoodBundleVariant = 13;
+    // Existing fields 1..11 unchanged; fields 12..13 are spend nullifiers (PR #4).
+    repeated bytes ironwoodOpaquePayloads = 14;
+    uint32 ironwoodBundleVariant = 15;
 }
 ```
 
 For a v7 transaction carrying an Ironwood opaque-payload bundle
 [^opaque-payloads], when `PoolType.IRONWOOD_OPAQUE_PAYLOADS` is selected and
-`ironwoodOpaquePayloadSupport` is `true`, `ironwoodOpaquePayloads` (field `12`)
+`ironwoodOpaquePayloadSupport` is `true`, `ironwoodOpaquePayloads` (field `14`)
 MUST contain one entry per action of the bundle in action order, aligned 1:1
-with `CompactTx.ironwoodActions`. Each entry MUST be exactly `1,952` bytes, and
+with `CompactTx.ironwoodActions`. Each entry MUST be exactly `1,690` bytes, and
 opaque-payload bundles MUST contain at least one action [^opaque-payloads].
 Consensus-valid ordinary Variant 2 coinbase transactions (which inherit Variant
 0 coinbase rules in [^opaque-payloads]) are indexed and served like any other
@@ -259,7 +298,7 @@ bundle, or when `PoolType.IRONWOOD_OPAQUE_PAYLOADS` is not requested,
 `ironwoodOpaquePayloads` MUST be empty.
 
 When `ironwoodOpaquePayloadSupport` is `true`, `ironwoodBundleVariant` (field
-`13`) MUST report the ZIP 248 bundle variant of the transaction's Ironwood
+`15`) MUST report the ZIP 248 bundle variant of the transaction's Ironwood
 bundle (`2` for Variant 2 opaque-payload bundles, and `0` for Variant 0, absent
 Ironwood bundles, or nullifier streams) on unary `GetBlock`, `GetBlockRange`
 (including empty-filter shielded requests), and `GetMempoolTx`.
@@ -326,7 +365,7 @@ or discovery coverage.
 | --- | --- | --- | --- | --- |
 | Unary `GetBlock` | n/a | Omitted | `false` | Serves block (`variant = 0`) |
 | `GetBlockRange` (empty filter) | Not selected | Omitted | `false` | Serves shielded pools |
-| `GetBlockRange` / `GetMempoolTx` | Selected | 1,952 B/action | `true` (range) | `UNIMPLEMENTED` (or `INVALID_ARGUMENT` if another pool is invalid) |
+| `GetBlockRange` / `GetMempoolTx` | Selected | 1,690 B/action | `true` (range) | `UNIMPLEMENTED` (or `INVALID_ARGUMENT` if another pool is invalid) |
 | `GetBlockRangeNullifiers` | Ignored | Omitted | `false` | Ignored, returns `OK` |
 | `GetTransaction` / `SendTransaction` | n/a | Full raw v7 bytes | n/a | Standard node behavior |
 | `GetMempoolStream` | n/a | Full raw v7 (`height = 0`) | n/a | Standard node behavior |
@@ -338,7 +377,7 @@ or discovery coverage.
 Discovery coverage records which height range a wallet has scanned for
 opaque-payload bundles on a particular chain. Before starting a pass, the
 client MUST verify `LightdInfo.ironwoodOpaquePayloadSupport == true` and select
-an end height $H$ and its intended block hash.
+an end height $H$ and its intended block hash. Offline seed restoration of hybrid receivers follows the normative 10-address gap window (ZIP 333 $W_{\text{external}} = 10$ [^zip-0333], [^hybrid-mlkem1024], [^payment-discovery]).
 
 When fetching with `poolTypes = [IRONWOOD, IRONWOOD_OPAQUE_PAYLOADS]` (combined
 mode) or `poolTypes = [IRONWOOD_OPAQUE_PAYLOADS]` (payload-only mode), the
@@ -353,7 +392,7 @@ MUST satisfy the mode-specific rules in the table below.
 | `ironwoodBundleVariant` | Combined `[IRONWOOD, IRONWOOD_OPAQUE_PAYLOADS]` | Payload-only `[IRONWOOD_OPAQUE_PAYLOADS]` |
 | --- | --- | --- |
 | `0` | `ironwoodOpaquePayloads` MUST be empty | Transaction MUST NOT appear |
-| `2` | `ironwoodActions` and `ironwoodOpaquePayloads` MUST be non-empty, equal length, every payload `1,952` bytes | `ironwoodActions` MUST be empty, `ironwoodOpaquePayloads` MUST be non-empty, every payload `1,952` bytes |
+| `2` | `ironwoodActions` and `ironwoodOpaquePayloads` MUST be non-empty, equal length, every payload `1,690` bytes | `ironwoodActions` MUST be empty, `ironwoodOpaquePayloads` MUST be non-empty, every payload `1,690` bytes |
 | Any other value | Reject response | Reject response |
 
 On any violation of these block or transaction rules, the client MUST reject
@@ -410,6 +449,132 @@ If a compact 52-byte candidate fails full ChaCha20-Poly1305 authentication, the
 client MUST treat that as a terminal authentication failure and reject the
 candidate, neither crediting it nor treating it as a refused ECDH-only note.
 
+## Recovery-witness service support
+
+### Recovery gRPC service (`ztreamer.recovery`)
+
+Package `ztreamer.recovery` is separate from `cash.z.wallet.sdk.rpc` (servers
+MAY multiplex both on one listener). All block and tree hashes use 32-byte
+internal byte order.
+
+```protobuf
+syntax = "proto3";
+package ztreamer.recovery;
+
+service Recovery {
+    rpc GetRecoveryTreeState(Block) returns (TreeState);
+    rpc GetRecoverySectionRoots(SectionRequest) returns (stream SectionChunk);
+}
+message Block { oneof selector { uint32 height = 1; bytes hash = 2; } }
+message TreeState {
+    string network = 1; uint32 height = 2; bytes hash = 3;
+    PoolState sapling = 4; PoolState orchard = 5; PoolState ironwood = 6; // absent=unavailable
+}
+message PoolState {
+    uint64 notes = 1;
+    optional bytes root = 2;  // absent when notes == 0 (empty tree)
+    bytes frontier = 3;       // LE count, last leaf hash, left subtrees smallest-to-largest
+}
+message SectionRequest { bytes hash = 1; }
+message SectionChunk { bytes data = 1; }
+```
+
+* **Semantics and status codes.** Each RPC MUST read one consistent canonical
+  view; `GetRecoverySectionRoots` streams one versioned section file (bounded
+  chunks, e.g., 64 KiB) for a finalized block hash. Servers MUST return
+  `INVALID_ARGUMENT` (unset selector or hash != 32 B), `NOT_FOUND` (block not
+  in indexed canonical chain), `FAILED_PRECONDITION` (`GetRecoverySectionRoots`
+  on a volatile block within sealing depth), `ABORTED` (concurrent reorg during
+  read), or `UNAVAILABLE` (index catching up or snapshot unavailable).
+* **Root trust.** Neither a `GetRecoveryTreeState` root nor a scanned block
+  hash alone establishes spend eligibility or authenticates a recovery tree.
+  Clients MUST establish trust in `(height, hash, notes, root)` explicitly
+  (e.g., via a second source or authenticated-operator policy, including
+  emptiness when `notes == 0`).
+
+### Recovery-witness PIR geometry, head, manifest, and table ID
+
+Publishers index canonical blocks from Ironwood activation (no confirmation
+delay), hashing each action's `(cmx, nullifier, global position)` (including
+coinbase) into 32-byte leaves under schema `"zakura-recovery-witness-v1"`:
+
+* **Layout (v1).** Group level `8` (`256` notes/group), section level `16`
+  (`65,536` notes/section), max `MAX_ROWS = 65,536` full groups (`16,777,216`
+  notes/pool). Above `16,777,216` notes, the publisher MUST reject the block,
+  retain the last canonical publication, and report `capacity_exceeded` on its
+  health probe; clients MUST reject heads above v1 capacity.
+* **Rows (`ROW_BYTES = 10,240`, five 2,048 B P8 blocks).** Row `g` = `GroupRow`
+  (`8,448` B: 256×32 B leaves + 8×32 B upper siblings to section root, all
+  `0x00^32` if the enclosing section is open) + `1,792` B mandatory `0x00`
+  padding. Allocated in `QUERY_BLOCK_ROWS = 2,048` quanta up to `65,536`;
+  trailing unused rows are all `0x00`.
+* **Head (`ZRNH`, v1, `<= 32 KiB`, LE).** `"ZRNH"(4) || ver(1)=1 ||
+  net_len(1, 1..=64) || net || pool(1, 'S'|'O'|'I') || grp_lvl(1)=8 ||
+  sec_lvl(1)=16 || height(4) || block_hash(32) || notes(8) || table_id(32) ||
+  full_sec_roots(32*S) || open_sec_grp_roots(32*G) || trailing_leaves(32*L)`
+  (counts fixed by `notes`). For `notes < 256` (`groups == 0`), head MUST set
+  `table_id = NO_TABLE_ID = 0x00^32`; clients MUST reject `0x00^32` with
+  `groups > 0` or non-zero `table_id` with `groups == 0`.
+* **Manifest (`ZRWT`, v1, `<= 140 B`, LE), `table_id`, and session file.**
+  `"ZRWT"(4) || ver(1)=1 || lp(schema) || lp(net) || pool(1) || grp_lvl(1)=8 ||
+  sec_lvl(1)=16 || groups(4) || rows(4) || data_sha256(32)` (`lp` =
+  length-prefixed; block-independent). Session file = `encoded_manifest ||
+  public_setup` (`PUBLIC_BYTES = 56,320` B).
+
+$$\mathsf{table\_id} = \mathsf{SHA\text{-}256}(\text{"zakura-recovery-witness-pir/v1/table\textbackslash0"} \mathbin{\|} \mathsf{encoded\_manifest} \mathbin{\|} \mathsf{SHA\text{-}256}(\mathsf{public\_setup}))$$
+
+### Recovery-witness HTTP routes and error behavior
+
+Replicas serve `/recovery-witness/v1`, MUST keep provider/management health
+routes off the public listener, and (with edge proxies) MUST NOT log request
+contents or client network addresses:
+
+| Route | Listener | Response / Error behavior |
+| --- | --- | --- |
+| `GET /recovery-witness/v1/head` | Public wallet | `200 OK` (`application/octet-stream`, `Head`, `<= 32 KiB`); `503` if unavailable. |
+| `GET /recovery-witness/v1/public/{table}` | Public wallet | `{table}` = 64-char hex `table_id`. `200 OK` (`SessionFile`); `410 Gone` if malformed/expired/withdrawn. |
+| `POST /recovery-witness/v1/query` | Public wallet | Req: 52 B header (`"RWQ1"(4) \|\| table_id(32) \|\| nonce(16)`) + `13,824` B P8 packing key + `ceil(rows * 28 / 8)` B query (`21,044`/`42,548`/`243,252` B at 2,048/8,192/65,536 rows). `200 OK`: exact `12,852` B (52 B header echo + `12,800` B encrypted row). Errors: `400` malformed, `408` timeout, `410` expired/withdrawn `table_id`, `413` `> query_bytes(65,536)`, `429` saturated, `500` execution error. |
+| `GET /recovery-witness/v1/health` | Replica mgmt only | `200 OK` JSON `{"height": u32, "notes": u64}`; `503` if unavailable. |
+| `GET /provider/recovery-witness/v1/health` | Publisher origin only | `200 OK` healthy; `503` with `capacity_exceeded`, rejected height, limit `16,777,216`. MUST NOT be on public listener. |
+
+Replicas SHOULD retain previous tables for a grace window (10 min in
+`wallet-pir`) and on a reorg withdrawing full groups MUST invalidate withdrawn
+tables immediately (including in-flight queries) with `410 Gone`.
+
+### Client Merkle verification procedure
+
+Wallets SHOULD fetch witnesses lazily (e.g., before spending or on a decoupled
+schedule) and MUST run this fail-closed sequence before storing siblings:
+
+1. **Authenticate head.** Fetch `GET /head` (`<= 32 KiB`), parse `ZRNH`, check
+   network, pool `'I'`, and layout `(8, 16)`. Against a trusted `TreeState` for
+   the scanned tip, verify `height`, `block_hash`, `notes`, and folded root (or
+   emptiness). If `head.height` differs from the scanned tip, MUST stop before
+   any PIR query; nothing MAY use an unverified head.
+2. **Select missing groups.** Trailing-group notes derive paths from `Head`
+   directly. Collect distinct `g = floor(position / 256)` for full-group notes
+   needing siblings; skip PIR if none.
+3. **Bind session file.** Fetch `GET /public/{table_id}` (lowercase hex, `<=
+   SessionFile::MAX_BYTES`). Verify `ZRWT` v1, schema, network, pool, `groups ==
+   floor(head.notes / 256)`, valid `rows`, `56,320` B `public_setup`, and
+   `table_id == head.table_id`.
+4. **Padded, shuffled batch.** Pad to
+   $\max(\text{needed},\; \mathsf{min\_queries})$ rounded up to a power of two
+   (default `1`; `>= 4` RECOMMENDED) with uniform random cover groups in
+   `0..groups` (with replacement), shuffle, and send all `POST /query` requests
+   before inspecting any response. On `410 Gone` or error, abort and store
+   nothing.
+5. **Verify every row (wanted and cover).** Check length `12,852` B, 52 B
+   header echo, `1,792` trailing `0x00` bytes, non-zero upper siblings iff `g`
+   is in a full section, and recomputed 256-leaf root (folded through 8 upper
+   siblings if full section) equal to `Head`. Any wanted or cover failure MUST
+   reject the entire batch atomically.
+6. **Bind notes and commit.** Match each wallet note's leaf hash `(cmx,
+   nullifier, position)` to `row.leaves[position mod 256]`, extract 8 (open) or
+   16 (full) siblings, commit head + siblings atomically after re-checking
+   chain membership and active account, and combine with `Head` upper roots for
+   the 32-level path.
+
 
 # Rationale
 
@@ -422,19 +587,20 @@ server actually indexes and serves. Because servers predating
 empty list with status `OK` (while servers conforming to [^lwp-pq-transparent]
 return `INVALID_ARGUMENT`), `ironwoodOpaquePayloadSupport` prevents a client
 from mistaking an older or incomplete server's empty response for complete
-coverage.
+coverage. Assigning `CompactTx` `14`/`15` and `LightdInfo` `22` avoids
+colliding with [^lwp-pr-4] (`12`/`13`/`21`).
 
 ## Disjoint pool selector and unary `GetBlock`
 
-Adding 1,952 bytes per action raises raw compact Ironwood contents from 148
-bytes to 2,100 bytes per action (roughly 14.2×, or from 159 bytes to 2,114
+Adding `1,690` bytes per action raises raw compact Ironwood contents from 148
+bytes to 1,838 bytes per action (roughly 12.4×, or from 159 bytes to 1,852
 bytes on the protobuf wire before transaction-level metadata). Keeping
 `IRONWOOD_OPAQUE_PAYLOADS` disjoint from `IRONWOOD` leaves classical Ironwood
 compact sync bandwidth unchanged while letting opaque-payload wallets opt in
 explicitly.
 
 Unlike `pqVin` and `pqVout` in [^lwp-pq-transparent], every opaque-payload
-action carries 1,952 bytes. Existing callers of unary `GetBlock` include
+action carries `1,690` bytes. Existing callers of unary `GetBlock` include
 tip-checking and header-oriented clients that do not scan opaque payloads, so
 omitting `ironwoodOpaquePayloads` from unary `GetBlock` by default avoids
 inflating those responses while still exposing the 2-byte
@@ -451,6 +617,14 @@ meaningfully, servers SHOULD store entries uncompressed (for example, keyed by
 height and transaction index) beside compact block rows so reorgs unwind both
 atomically.
 
+## Separate `ztreamer.recovery` package and HTTP PIR
+
+Keeping `ztreamer.recovery` outside `cash.z.wallet.sdk.rpc` isolates recovery
+schema evolution from `CompactTxStreamer` while allowing multiplexed hosting.
+Splitting root/section gRPC from `/recovery-witness/v1` HTTP PIR lets replicas
+run without full-node RPC access, reuse block-independent P8 tables across ~40
+blocks, and rely on client Merkle verification against trusted roots.
+
 
 # Test vectors
 
@@ -458,8 +632,8 @@ atomically.
 
 In a synthetic mixed-variant projection fixture, let `T` be a non-coinbase v7
 transaction mined at $H$ with `index = 1` and a 2-action Ironwood
-opaque-payload bundle carrying two deterministic 1,952-byte payloads,
-`P0 = [0xaa]x1952` (1,952 bytes of `0xaa`) and `P1 = [0xbb]x1952` (1,952 bytes
+opaque-payload bundle carrying two deterministic `1,690`-byte payloads,
+`P0 = [0xaa]x1690` (1,690 bytes of `0xaa`) and `P1 = [0xbb]x1690` (1,690 bytes
 of `0xbb`), and let its synthetic txid be the 32 successive bytes `00` through
 `1f` in protocol order. Let `V` be a mined v7 transaction at $H + 1$ carrying a
 Variant 0 Ironwood bundle with no opaque payloads. This fixture tests
@@ -476,24 +650,27 @@ varint) has tag byte `(9 << 3) | 0 = 0x48`, so `true` encodes on the wire as:
 48 01
 ```
 
-Field `12` on `CompactTx` (`ironwoodOpaquePayloads`, wire type `2`
-length-delimited) has tag byte `(12 << 3) | 2 = 0x62`. Length `1,952` encodes
-as varint `0xa0 0x0f` (`32 + 15 * 128 = 1952`), so each entry of
+Field `14` on `CompactTx` (`ironwoodOpaquePayloads`, wire type `2`
+length-delimited) has tag byte `(14 << 3) | 2 = 0x72`. Length `1,690` encodes
+as varint `0x9a 0x0d` (`26 + 13 * 128 = 1690`), so each entry of
 `CompactTx.ironwoodOpaquePayloads` encodes on the wire as:
 
 ```
-62 a00f <1,952 payload bytes>
+72 9a0d <1,690 payload bytes>
 ```
 
-Field `13` on `CompactTx` (`ironwoodBundleVariant`, wire type `0` varint) has
-tag byte `(13 << 3) | 0 = 0x68`, so Variant `2` encodes on the wire as:
+Field `15` on `CompactTx` (`ironwoodBundleVariant`, wire type `0` varint) has
+tag byte `(15 << 3) | 0 = 0x78`, so Variant `2` encodes on the wire as:
 
 ```
-68 02
+78 02
 ```
 
-For fixture transaction `T` (`index = 1`, `txid = 00..1f`, `P0 = [0xaa]x1952`,
-`P1 = [0xbb]x1952`), the `CompactTx` protobuf prefix (`index` and `txid`) and
+Field `22` on `LightdInfo` (`ironwoodOpaquePayloadSupport`, wire type `0`) has
+tag varint `(22 << 3) | 0 = 0xb0 0x01`, encoding `true` as `b001 01`.
+
+For fixture transaction `T` (`index = 1`, `txid = 00..1f`, `P0 = [0xaa]x1690`,
+`P1 = [0xbb]x1690`), the `CompactTx` protobuf prefix (`index` and `txid`) and
 the deterministic `BLAKE2b-256` payload commitment digests from
 [^opaque-payloads] are:
 
@@ -502,13 +679,13 @@ CompactTx prefix (index = 1, txid = 00..1f):
 08011220000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
 
 D0 = BLAKE2b-256("ZTxIdIrnPaylLeaf", P0):
-8b7e19e03e751ab53554923b4295094f50710da98f83bc26c6779a5379c06f9b
+69f593f12ca2eefd87596f37305e643899103eb94cdd63eba3c4042cde653e1d
 
 D1 = BLAKE2b-256("ZTxIdIrnPaylLeaf", P1):
-d64f67d7fad27755ef252a57205b816bf7172df8ff3443879a7d130bea28c8df
+a49d9f2149b5c471155cf0543d0dc468fee07d3dcf3663d8bc988525a4b2596d
 
 ZTxIdIrnPaylList = BLAKE2b-256("ZTxIdIrnPaylList", D0 || D1):
-0c12f4f8c99a07a4b950e126a579751898fd6cda89212ba8028ab00d5ccffbc7
+92984cf6d826df5c0be4aa7fceb2bb336329bc0ceb33003eb9c19af1ecec6678
 ```
 
 ## Projection and capability responses
@@ -534,10 +711,10 @@ and mempool RPCs. The same pool-selection and error-precedence rules apply to
 For compact response validation, mutate one field of `T` or `V`: drop `P1` so
 `ironwoodOpaquePayloads` has length 1 while `ironwoodActions` has length 2,
 drop `T.ironwoodActions` in combined mode while keeping `[P0, P1]`, attach a
-1,952-byte payload to Variant 0 transaction `V`, clear `ironwoodOpaquePayloads`
+`1,690`-byte payload to Variant 0 transaction `V`, clear `ironwoodOpaquePayloads`
 while leaving `ironwoodBundleVariant = 2` in a block with
 `ironwoodOpaquePayloadsIncluded = true`, clear `ironwoodOpaquePayloadsIncluded`
-on any block, or replace `P0` with `0`, `1,951`, or `1,953` bytes (including in
+on any block, or replace `P0` with `0`, `1,689`, or `1,691` bytes (including in
 payload-only mode where `ironwoodActions` is empty). Each mutated response MUST
 be rejected with no credit and no coverage update.
 
@@ -570,6 +747,20 @@ the chain to remove `T` at $H$ while a scan is in flight or after coverage was
 recorded causes the server to roll back stored payload rows atomically and the
 client to rewind affected payload state and coverage.
 
+## Recovery-witness conformance cases
+
+* `GET /head` returns `503` before initial publication; `groups == 0` uses
+  `table_id = 0x00^32`, and any mismatch (`0x00^32` with `groups > 0` or
+  non-zero with `groups == 0`) is rejected.
+* `GET /public/{table}` and `POST /query` return `410 Gone` for malformed hex,
+  expired, or withdrawn tables.
+* A lagging `head.height` stops before any PIR query; a mismatched folded root
+  against trusted `TreeState` is rejected.
+* Flipping any byte in a wanted or cover row (or making any of the `1,792`
+  padding bytes non-zero) rejects the entire batch atomically.
+* `GetRecoverySectionRoots` on a volatile block returns `FAILED_PRECONDITION`;
+  empty `Block` selector or non-32-byte hash returns `INVALID_ARGUMENT`.
+
 
 # Open questions
 
@@ -577,6 +768,12 @@ client to rewind affected payload state and coverage.
 
 Coordinate a 300-series ZIP number with [^lwp-pq-transparent] and the ZIP 307
 cleanup pull request (`zcash/zips#1202` [^zips-pr-1202]).
+
+## Protobuf renumbering of `zcashlabs/lightwallet-protocol` PR #3
+
+Renumber [^lwp-pr-3] from `CompactTx` `12`/`13` and `LightdInfo` `21` to
+`14`/`15` and `22` (and payload length `1,952` -> `1,690` B) to align with
+[^lwp-pr-4] and [^hybrid-mlkem1024].
 
 ## Filtered single-block lookup
 
@@ -590,20 +787,20 @@ joint-activation plan in [^opaque-payloads], including output-indexed
 payloads, compact nullifiers and `rho` values, flattened output indices, and
 payload ordering (see `zakura-core/common` pull request #1039).
 
+## Recovery-witness Version 2 capacity
+
+Define a Version 2 table layout before Ironwood approaches the v1 ceiling of
+`16,777,216` notes (`65,536` groups of `256`).
+
 
 # Reference implementation
 
 These examples illustrate individual features. Inclusion here does not imply
 conformance to every requirement of this ZIP.
 
-* Protobuf schema: `lightwallet-protocol`
-  <https://github.com/zcashlabs/lightwallet-protocol/pull/3> (branch
-  `feat/ironwood-opaque-payloads`, `408d9da`, MIT)
-* `ztreamer`: <https://github.com/zcashlabs/ztreamer/pull/479> (branch
-  `feat/ironwood-opaque-payloads`, `ab31a18`, MIT or Apache-2.0)
-
-A public light-client reference implementation has not yet been published. The
-client rules in this draft are exercised by an internal Rust prototype.
+* Protobuf schema: `lightwallet-protocol` PR #4 (<https://github.com/zcashlabs/lightwallet-protocol/pull/4>, MIT) and PR #3 (pending renumbering to `14`/`15`/`22` and `1,690` B: <https://github.com/zcashlabs/lightwallet-protocol/pull/3>, `408d9da`, MIT)
+* `ztreamer` (opaque payloads & `ztreamer.recovery`): PRs #479 (<https://github.com/zcashlabs/ztreamer/pull/479>), #483 (<https://github.com/zcashlabs/ztreamer/pull/483>), and #486 (<https://github.com/zcashlabs/ztreamer/pull/486>) (MIT or Apache-2.0)
+* Recovery-witness PIR & client libraries: `valargroup/wallet-pir` (`src/recovery-witness/`, `src/pir-query-server/src/recovery_witness/`) and `zakura-core/wallet-libraries` (`zakura/recovery-tree`, `zakura/pir-protocol/src/recovery_witness`, `zakura/pir-client`, PRs #661 and #673)
 
 
 # References
@@ -618,12 +815,22 @@ client rules in this draft are exercised by an internal Rust prototype.
 
 [^zip-0307]: [ZIP 307: Light Client Protocol for Payment Detection](zip-0307.rst)
 
+[^zip-0333]: [ZIP 333: Account-Level Receiver Discovery](zip-0333.md)
+
 [^zips-pr-1202]: [zcash/zips PR #1202: Update out-of-date light client protocol definition (ZIP 307)](https://github.com/zcash/zips/pull/1202)
 
 [^lightwallet-protocol]: [Zcash Light Client Protocol (lightwallet-protocol)](https://github.com/zcash/lightwallet-protocol)
+
+[^lwp-pr-3]: [zcashlabs/lightwallet-protocol PR #3: Add opt-in Ironwood Variant 2 opaque action payload fields](https://github.com/zcashlabs/lightwallet-protocol/pull/3)
+
+[^lwp-pr-4]: [zcashlabs/lightwallet-protocol PR #4: Add unpaired Orchard/Ironwood spend nullifiers and pqShieldedSupport](https://github.com/zcashlabs/lightwallet-protocol/pull/4)
 
 [^opaque-payloads]: [Draft ZIP: Opaque Action Payloads for Ironwood](https://github.com/zcash/zips/pull/1605)
 
 [^lwp-pq-transparent]: [Draft ZIP: Light Client Protocol Extensions for Post-Quantum Transparent Outputs](https://github.com/zcash/zips/pull/1530)
 
-[^hybrid-mlkem1024]: [Draft ZIP: Hybrid ML-KEM-1024 Note Encryption for Ironwood](https://github.com/zcash/zips/pull/1627)
+[^hybrid-mlkem1024]: [Draft ZIP: Hybrid ML-KEM-1024 Note Encryption for Ironwood](draft-ford-ironwood-hybrid-mlkem1024.md)
+
+[^pki-pir]: [Draft ZIP: On-Chain ML-KEM-1024 Key Registry and PIR Lookup for Ironwood](draft-ford-ironwood-mlkem-pki-pir.md)
+
+[^payment-discovery]: [Draft ZIP: Private Payment Discovery PIR, Bucket-Row Segments, and Seed Recovery for Ironwood](draft-ford-ironwood-mlkem-payment-discovery-pir.md)
