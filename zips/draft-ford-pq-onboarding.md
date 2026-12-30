@@ -35,8 +35,8 @@ Full-key PQ payment request
 
 Self-funded registration
 
-: A dedicated shielded NU9 Ironwood Variant 2 transaction (fixed `1,600`-byte
-  payload per action) carrying one or more `"ZKR1"(4) || ek(1,568) || 0x00^28`
+: A dedicated shielded NU9 Ironwood Variant 2 transaction (fixed `1,690`-byte
+  payload per action) carrying one or more `"ZKR1"(4) || ek(1,568) || 0x00^118`
   actions funded by the registrant's own shielded balance after a random timing
   delay.
 
@@ -203,8 +203,8 @@ zcash:<address>?req-pqek=<base64url_ek>[&amount=...][&memo=...]
      $\underline{\mathsf{D}}(\underline{\mathsf{ek}})$ equals that digest.
 * **Fail-closed downgrade prohibition.** A sending wallet MUST NOT ignore
   `req-pqek` or downgrade a payment request containing `req-pqek` (or an
-  address carrying an external hybrid receiver derived from the wallet's hybrid
-  ZIP 32 subtree) to classical ECDH-only note encryption.
+  address carrying an external hybrid receiver derived from the account's
+  Ironwood FVK per [^hybrid-mlkem1024]) to classical ECDH-only note encryption.
 
 Full-key requests are the RECOMMENDED default for newly initialized
 zero-balance wallets, one-off private payments, and receiving funds while an
@@ -226,8 +226,8 @@ When a sender funds a single-use bearer gift account (such as a ZIP 324
 wallet:
 
 1. The recipient's wallet MUST generate an independent permanent seed, Ironwood
-   receiver (from the isolated hybrid ZIP 32 subtree matching
-   [^hybrid-mlkem1024]), and ML-KEM-1024 keypair unrelated to the bearer gift
+   full viewing key, and per-diversifier hybrid receiver and ML-KEM-1024 keypair
+   (derived from `raw_fvk` per [^hybrid-mlkem1024]) unrelated to the bearer gift
    secret.
 2. The wallet sweeps the gift into its own shielded receiver and waits for
    settlement (RECOMMENDED minimum: 10 confirmations) before presenting the
@@ -243,8 +243,8 @@ When a funded wallet chooses to register a reusable 79-byte short PQ receiver:
 1. Wait a random delay of 10 to 100 blocks (~4 to 42 minutes at ZIP 218's
    25-second spacing [^zip-0218]) after the funding note confirms.
 2. Construct a dedicated NU9 Ironwood Variant 2 bundle [^opaque-payloads] with
-   fixed `1,600`-byte payloads containing $1 \le k \le 8$ sorted `ZKR1` actions
-   (`"ZKR1"(4) || ek(1,568) || 0x00^28`) and zero payment outputs to the
+   fixed `1,690`-byte payloads containing $1 \le k \le 8$ sorted `ZKR1` actions
+   (`"ZKR1"(4) || ek(1,568) || 0x00^118`) and zero payment outputs to the
    registrant.
 3. Continue using `req-pqek` payment requests until the registration block
    reaches confirmation depth. Distinguish *rank confirmation finality*
@@ -342,6 +342,10 @@ registration encoding are implemented in `ironwood-shared` in Draft PR #498 of
   for hardware-wallet and cross-wallet scanner routing.
 * **ZIP 324 PQ extension.** Coordinate with ZIP 324 [^zip-0324] editors on
   explicit post-quantum gift-link semantics and recovery states.
+* **ZIP 316 receiver typecode registration (provisional `0x05` / `PQHybridIronwood`).**
+  Provisional receiver typecode `0x05` (`PQHybridIronwood`) is currently
+  unassigned in ZIP 316 and is NOT assigned unilaterally here; coordinate
+  formal registration alongside [^hybrid-mlkem1024] and [^pki-pir].
 * **Self-funded `ZKR1` change-output handling.** Specify how a wallet handles
   leftover value when self-funding a dedicated shielded `ZKR1` registration
   transaction without mixing a payment payload into the `ZKR1` bundle (for
