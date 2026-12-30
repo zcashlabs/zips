@@ -20,6 +20,18 @@ This ZIP uses the terminology of the Zcash Protocol Specification
 
 Definitions:
 
+Hinoki
+: Post-quantum Ironwood under NU9; all key-derivation, viewing, and account
+  rules in this ZIP assume Hinoki accounts after the NU9 key switch.
+
+Payment full viewing key (`raw_fvk`)
+: The 96-byte encoding `ak || nk || rivk` (§ 5.6.4.4 [^protocol-orchard-fvk])
+  of an account's post-key-switch Ironwood full viewing key under NU9 / Hinoki,
+  committing to the account's Bonsai key [^zip-0274]. Its diversifier key,
+  incoming viewing keys, and outgoing viewing keys derive from it as for any
+  Orchard full viewing key (§ 4.2.3 [^protocol-orchard-keys]); the pre-switch
+  viewing key is never used.
+
 ML-KEM-1024
 : FIPS 203 [^fips-203] KEM at parameter set 1024 (1,568-byte encapsulation key
   `ek`, 1,568-byte ciphertext, 32-byte shared secret), with
@@ -59,9 +71,11 @@ agreement alone cannot decrypt a note without also breaking ML-KEM-1024.
 Each ML-KEM-1024 ciphertext is obfuscated with Kemeleon § 5.1 rejection
 sampling [^kemeleon-02] (`1,658` bytes) plus a mandatory 32-byte discovery tag
 (`1,690` bytes total) in the fixed opaque payloads of [^opaque-payloads].
-Independent per-diversifier ML-KEM-1024 keys derive from the account's standard
-Ironwood full viewing key (`raw_fvk`), preserving UFVK compatibility while
-enabling incoming-only viewing via a 96-byte hybrid Ironwood UIVK item. Light
+Assuming Hinoki (post-quantum Ironwood), independent per-diversifier
+ML-KEM-1024 keys derive from the account's post-key-switch payment full viewing
+key (`raw_fvk`, committing to the account's Bonsai key)—never from the
+pre-switch viewing key or a legacy UFVK alone—while enabling incoming-only
+viewing via a 96-byte hybrid Ironwood UIVK item. Light
 clients scan hybrid notes via [^lwp-opaque-payloads] or privately via Payment
 Discovery PIR [^payment-discovery].
 
@@ -97,8 +111,10 @@ mandatory discovery tags, sending, scanning, and outgoing recovery.
 Raw FIPS 203 ML-KEM-1024 [^fips-203] ciphertexts are neither diversifiable nor
 uniform. Rather than sharing one key per account or splitting balances into a
 separate spending subtree, this ZIP derives independent per-diversifier keys
-from the account's Ironwood FVK (preserving UFVK/watch-only workflows and
-enabling a scoped UIVK), adds a mandatory 32-byte discovery tag for
+from the account's post-key-switch Hinoki (PQ Ironwood) payment FVK
+(supporting watch-only, auditor, and hardware-wallet workflows once the
+post-switch payment FVK is exported—a legacy pre-switch UFVK alone does not
+supply it—and enabling a scoped UIVK), adds a mandatory 32-byte discovery tag for
 [^payment-discovery] (with a 10-address recovery gap window aligned with ZIP
 333 [^zip-0333]), and applies Kemeleon § 5.1 [^kemeleon-02] to pack uniform
 ciphertexts and tags into `1,690` bytes (see [Rationale]).
@@ -110,8 +126,8 @@ Under this ZIP's threat model, when a hybrid receiver is known to a future
 quantum adversary, incoming hybrid notes and outgoing ciphertexts under
 the account's outgoing viewing keys stay confidential unless ML-KEM-1024,
 BLAKE2b, or ChaCha20-Poly1305 is broken. Solving Pallas discrete logarithms on
-an exposed address recovers only `ivk` (a one-way `CommitIvk` output), not
-`raw_fvk` or `kem_ivk_root_scope`.
+an exposed post-switch address recovers only its `ivk` (a one-way `CommitIvk`
+output), not the post-key-switch payment FVK `raw_fvk` or `kem_ivk_root_scope`.
 
 Remaining privacy boundaries:
 
@@ -135,14 +151,15 @@ Remaining privacy boundaries:
 
 | Holder of | Hybrid external | Hybrid internal (change) | Refused / classical | Sent (`outCiphertext`) | Authorize spends |
 | --- | --- | --- | --- | --- | --- |
-| Seed, or Ironwood `sk` | Yes | Yes | Yes | Yes | Yes |
-| Ironwood FVK / UFVK (96 B `raw_fvk`) | Yes | Yes | Yes | Yes | No |
+| Seed, or NU9 account spending keys | Yes | Yes | Yes | Yes | Yes |
+| Post-switch payment FVK (96 B `raw_fvk`) | Yes | Yes | Yes | Yes | No |
+| Legacy (pre-switch) Ironwood FVK / UFVK | No | No | Pre-switch only† | Pre-switch only† | No |
 | Hybrid Ironwood UIVK item (96 B) | Yes | No | External only | No | No |
-| Classical Ironwood IVK (64 B) | No | No | Scope only | No | No |
-| Ironwood `ovk` (external) | No | No | No | External payments* | No |
-| Ironwood `ovk_internal` | No | Change only* | No | Change* | No |
+| Post-switch Ironwood IVK (64 B) | No | No | Scope only | No | No |
+| Post-switch `ovk` (external) | No | No | No | External payments* | No |
+| Post-switch `ovk_internal` | No | Change only* | No | Change* | No |
 
-`*` Given the action and (for hybrid outputs) its `1,690`-byte payload or `ZTxIdIrnPaylLeaf` digest. `raw_fvk` derives both `kem_ivk_root_0` and `kem_ivk_root_1`; the UIVK item exposes only `dk_ext || ivk_ext || kem_ivk_root_0` (no `nk`, `ovk`, or internal change).
+`*` Given the action and (for hybrid outputs) its `1,690`-byte payload or `ZTxIdIrnPaylLeaf` digest. `raw_fvk` is the post-key-switch payment FVK and derives both `kem_ivk_root_0` and `kem_ivk_root_1`; the hybrid UIVK item is a separate, explicit export from `raw_fvk` exposing only `dk_ext || ivk_ext || kem_ivk_root_0` (no `nk`, `ovk`, or internal change). `†` A legacy pre-switch UFVK alone does not supply `raw_fvk` (which commits to the account's Bonsai key) and cannot view post-switch or hybrid payments.
 
 
 # Requirements
@@ -152,8 +169,9 @@ Remaining privacy boundaries:
 * Hybrid note confidentiality against an adversary that knows hybrid receivers and
   can compute Pallas discrete logarithms, with Kemeleon § 5.1 payloads
   indistinguishable from uniform dummy payloads among conforming wallets.
-* Deterministic per-diversifier ML-KEM-1024 derivation from the Ironwood FVK
-  (preserving UFVK visibility and adding a 96-byte UIVK item), with seed
+* Deterministic per-diversifier ML-KEM-1024 derivation from the Hinoki
+  (PQ Ironwood) post-key-switch payment FVK (supporting payment-FVK viewing
+  and a 96-byte UIVK item without using the pre-switch viewing key), with seed
   restoration over the normative 10-address gap window (ZIP 333 [^zip-0333]).
 * Mandatory 32-byte discovery tags on every hybrid payment (including change)
   and sender recovery from scoped `ovk` / `ovk_internal` given either the
@@ -221,13 +239,28 @@ layout `encoded_ct || tag`:
 
 ## Keys
 
-### Root Ironwood full viewing key
+### Post-key-switch payment full viewing key
 
-Hybrid keys derive from the account's standard 96-byte Ironwood FVK
-`raw_fvk = ak || nk || rivk` (ZIP 32 [^zip-0032], § 4.2.3
-[^protocol-orchard-keys], § 5.6.4.4 [^protocol-orchard-fvk]); no separate ZIP
-32 `sk_hybrid` subtree is used, so existing ZIP 316 UFVKs (Typecode `0x03`)
-remain unchanged.
+Assuming Hinoki (post-quantum Ironwood), every hybrid key MUST derive from the
+account's 96-byte **post-key-switch payment full viewing key**
+`raw_fvk = ak || nk || rivk` (§ 5.6.4.4 [^protocol-orchard-fvk]), which is the
+full viewing key of the account's addresses after the NU9 key switch and commits
+to the account's Bonsai key [^zip-0274]. Its diversifier key, incoming viewing
+keys, and outgoing viewing keys derive from `raw_fvk` as for any Orchard full
+viewing key (§ 4.2.3 [^protocol-orchard-keys], ZIP 32 [^zip-0032]).
+Implementations MUST NOT use the pre-switch (legacy) Ironwood viewing key for
+hybrid key derivation, address generation, or outgoing recovery.
+
+How the payment full viewing key is derived from the wallet seed is defined by
+the NU9 accounts and key-switch specification rather than this ZIP (in the
+reference implementation, `SpendingKeys::payment_viewing_key` in
+`zakura-client-backend` derives it, with two reference test vectors in
+[^hybrid-delivery]). No separate ZIP 32 `sk_hybrid` subtree is used. Because
+`raw_fvk` commits to the account's Bonsai key, a legacy (pre-switch) ZIP 316
+UFVK alone does not supply it: watch-only wallets, auditors, and
+hardware-wallet companion apps MUST be provisioned with the post-key-switch
+payment FVK (or, for external incoming-only viewing, the explicitly exported
+hybrid UIVK item below).
 
 ### Scope-separated KEM incoming root
 
@@ -257,19 +290,23 @@ Encapsulation keys use raw 1,568-byte FIPS 203 encoding (not Kemeleon-encoded).
 hybrid_ironwood_ivk = dk_ext(32) || ivk_ext(32) || kem_ivk_root_0(32)   (96 bytes)
 ```
 
-`dk_ext || ivk_ext` is the 64-byte external Ironwood IVK
-[^protocol-orchard-keys] [^zip-0316]; holders MUST verify it parses canonically.
-It derives all external hybrid receivers, `dk_{0,j}`, and `tag_0` without
-exposing `nk`, `ovk`, or `kem_ivk_root_1` (typecode in [Open Issues]).
+`dk_ext || ivk_ext` is the 64-byte external post-switch Ironwood IVK derived
+from `raw_fvk` [^protocol-orchard-keys] [^zip-0316]; holders MUST verify it
+parses canonically. Both components come from the post-key-switch payment FVK,
+not from a legacy pre-switch UFVK: ordinary UFVK encoding and ordinary
+UFVK-to-UIVK conversion do not produce this item, which is a separate, explicit
+export. It derives all external hybrid receivers, `dk_{0,j}`, and `tag_0`
+without exposing `nk`, `ovk`, or `kem_ivk_root_1` (typecode in [Open Issues]).
 
 ### Self-change discovery tag key and outgoing viewing keys
 
 $$\underline{\mathsf{change\_tag\_key}} = \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwChgTagKy\_"},\; \underline{\mathsf{kem\_ivk\_root}}_{1})$$
 
-Outgoing encryption and sender recovery use the account's standard scoped
-`ovk` (external) and `ovk_internal` (change) via `DeriveDkAndOvk^Orchard`
-[^protocol-orchard-keys] [^zip-0032]. Wallets SHOULD clear secret keys and
-intermediates from memory when no longer needed.
+Outgoing encryption and sender recovery use the scoped `ovk` (external) and
+`ovk_internal` (change) derived from the post-key-switch payment FVK `raw_fvk`
+via `DeriveDkAndOvk^Orchard` [^protocol-orchard-keys] [^zip-0032] (never from
+the pre-switch viewing key). Wallets SHOULD clear secret keys and intermediates
+from memory when no longer needed.
 
 ## Receivers
 
@@ -450,8 +487,9 @@ Recipient rules:
 
 ## Sender recovery
 
-The holder of `ovk` (external) or `ovk_internal` (change)—including any FVK/UFVK
-holder—recovers an output given the action and either the full `1,690`-byte
+The holder of the post-switch `ovk` (external) or `ovk_internal`
+(change)—including any holder of the post-key-switch payment FVK—recovers an
+output given the action and either the full `1,690`-byte
 `payload` or its 32-byte `ZTxIdIrnPaylLeaf` digest `entry_hash`:
 
 1. If `payload` or `entry_hash` is present, compute `entry_hash` (when given
@@ -468,24 +506,32 @@ proof that the recipient can decrypt the note.
 
 ## Key hierarchy
 
-Deriving per-diversifier ML-KEM-1024 keys from `raw_fvk` via scope-separated
-`kem_ivk_root_scope` (rather than a dedicated `sk_hybrid` ZIP 32 subtree)
-preserves existing UFVKs, watch-only/auditor tools, hardware-signer workflows,
-and a single Ironwood balance per account, while `kem_ivk_root_0` supports a
-96-byte external-only UIVK item and per-diversifier keys eliminate intra-account
-`ek` linkability. Mandatory discovery tags keep scanning $O(1)$ per action for
-both PIR and tag-filtering wallets. Accepted trade-offs: (1) ECDH-only refusal
-requires local state or an account-level hybrid-only policy rather than
-stateless `sk_hybrid` detection; (2) compromising `raw_fvk` exposes ML-KEM
-viewing (whereas breaking Pallas DLOG on addresses yields only `ivk`, not
-`raw_fvk`); and (3) offline seed restore uses `RECOVERY_GAP_WINDOW = 10`
-(ZIP 333).
+Assuming Hinoki (PQ Ironwood), deriving per-diversifier ML-KEM-1024 keys from
+the post-key-switch payment FVK `raw_fvk` via scope-separated
+`kem_ivk_root_scope` (rather than from the pre-switch Ironwood FVK or a
+dedicated `sk_hybrid` ZIP 32 subtree) keeps a single post-switch balance per
+NU9 account and allows any party holding the post-key-switch payment FVK to
+view both ordinary and hybrid post-switch payments without spending authority,
+while `kem_ivk_root_0` supports a 96-byte external-only UIVK item and
+per-diversifier keys eliminate intra-account `ek` linkability. Because the
+payment FVK commits to the account's Bonsai key, a legacy (pre-switch) UFVK
+alone does not supply `raw_fvk`, and ordinary UFVK-to-UIVK conversion does not
+yield the hybrid UIVK: watch-only wallets, auditors, and hardware-wallet
+companion apps must import the post-key-switch payment FVK exported by the
+signer (or the explicitly exported hybrid UIVK for external incoming-only
+viewing). Mandatory discovery tags keep scanning $O(1)$ per action for both PIR
+and tag-filtering wallets. Accepted trade-offs: (1) ECDH-only refusal requires
+local state or an account-level hybrid-only policy rather than stateless
+`sk_hybrid` detection; (2) compromising the post-switch payment FVK `raw_fvk`
+exposes ML-KEM viewing (whereas breaking Pallas DLOG on a post-switch address
+yields only `ivk`, not `raw_fvk`); and (3) offline seed restore uses
+`RECOVERY_GAP_WINDOW = 10` (ZIP 333).
 
-| Choice | Scan cost (no PIR / PIR) | UFVK / UIVK export | Linkability | ECDH-only refusal | Restore |
+| Choice | Scan cost (no PIR / PIR) | Viewing key export | Linkability | ECDH-only refusal | Restore |
 | --- | --- | --- | --- | --- | --- |
-| This ZIP (FVK, per-diversifier) | $O(1)$ w/ tag ($O(D)$ blind) / $O(1)$ | Existing UFVK; 96 B UIVK | Unlinkable | Stateful / policy | Gap `10` |
-| `sk_hybrid`, 1 KEM/acct | 1 decaps/acct | New 192 B key (breaks UFVK) | Within acct | Stateless | Stateless |
-| Xiphos from FVK [^full-pq-privacy] | 1 decaps/acct | Existing UFVK; 96 B UIVK | Unlinkable | Stateful / policy | Stateless |
+| This ZIP (payment FVK, per-diversifier) | $O(1)$ w/ tag ($O(D)$ blind) / $O(1)$ | Post-switch payment FVK (not legacy UFVK); 96 B UIVK | Unlinkable | Stateful / policy | Gap `10` |
+| `sk_hybrid`, 1 KEM/acct | 1 decaps/acct | New 192 B key (separate from payment FVK) | Within acct | Stateless | Stateless |
+| Xiphos from FVK [^full-pq-privacy] | 1 decaps/acct | Post-switch FVK; 96 B UIVK | Unlinkable | Stateful / policy | Stateless |
 
 ## Kemeleon § 5.1 rejection sampling
 
@@ -538,13 +584,17 @@ transplantation; `ek` is already hashed into `ss` by ML-KEM [^fips-203].
 
 # Security Considerations
 
-## Quantum confidentiality under FVK derivation
+## Quantum confidentiality under payment-FVK derivation
 
-Solving Pallas discrete logarithms on exposed hybrid receivers recovers only
-`ivk = CommitIvk(rivk, ak, nk)`, not `raw_fvk` or `kem_ivk_root_scope`, so
-harvest-now, decrypt-later confidentiality holds. Conversely, compromising
-`raw_fvk` (UFVK) exposes both classical and ML-KEM viewing for the account,
-while a hybrid UIVK exposes only external incoming notes.
+Solving Pallas discrete logarithms on exposed post-switch hybrid receivers
+recovers only `ivk = CommitIvk(rivk, ak, nk)` (of the post-switch payment FVK),
+not `raw_fvk` or `kem_ivk_root_scope`, so harvest-now, decrypt-later
+confidentiality holds. Conversely, compromising the post-key-switch payment FVK
+`raw_fvk` exposes both ordinary post-switch and ML-KEM hybrid viewing for the
+account (without exposing the Bonsai signing key or spending authority): ML-KEM
+does not protect payments from a holder of `raw_fvk`. A legacy (pre-switch)
+UFVK alone yields neither post-switch addresses nor ML-KEM keys, while an
+explicitly exported hybrid UIVK exposes only external incoming notes.
 
 ## Constant-time arithmetic, retries, and Kemeleon side channels
 
@@ -586,16 +636,23 @@ separated.
 
 Raw hybrid receivers do not bind `(d, pk_d)` to `ek`: substituting `ek` breaks
 recipient decryption while `outCiphertext` recovery still succeeds (see [Sender recovery]).
-Because hybrid and classical receivers share one FVK, ECDH-only downgrade
-refusal relies on wallet state or account policy tracking hybrid-only
-diversifier indices (consensus accepts ECDH-only outputs).
+Because hybrid and ordinary post-switch receivers share one payment FVK,
+ECDH-only downgrade refusal relies on wallet state or account policy tracking
+hybrid-only diversifier indices (consensus accepts ECDH-only outputs).
 
 
 # Test Vectors
 
 Hexadecimal, in BLAKE2b output order or raw protocol encodings.
 
-## FVK-derived KEM root, per-diversifier seeds, and change-tag key
+## Payment-FVK-derived KEM root, per-diversifier seeds, and change-tag key
+
+For real NU9 / Hinoki accounts, `raw_fvk` is the 96-byte post-key-switch
+payment full viewing key derived by `SpendingKeys::payment_viewing_key` in
+`zakura-client-backend` (two Testnet account-0 reference `payment_viewing_key`
+vectors for seeds `[0x01]x32` and `[0x02]x32` are published in
+`docs/hybrid-delivery-vectors.json` of `zakura-core/wallet-libraries`
+[^hybrid-delivery]).
 
 Using synthetic 96-byte input `raw_fvk = [0x01]x32 || [0x02]x32 || [0x03]x32`:
 
@@ -629,14 +686,15 @@ Inputs: `native_key = [0x01]x32`, `ephemeralKey = [0x02]x32`, `ss = [0x03]x32`,
 
 ## Whole-action ML-KEM-1024 + Kemeleon § 5.1 round-trip vectors
 
-**TODO:** Regenerate full end-to-end test vectors (seed -> canonical Ironwood
-`raw_fvk` -> `kem_ivk_root_0`/`1` -> per-diversifier `ek`/`dk` -> `tag_0` and
+**TODO:** Regenerate full end-to-end test vectors (seed -> post-key-switch
+payment FVK `raw_fvk` via `SpendingKeys::payment_viewing_key` ->
+`kem_ivk_root_0`/`1` -> per-diversifier `ek`/`dk` -> `tag_0` and
 `change_tag_0` -> `ML-KEM.Encaps` + `Kemeleon.EncodeCtxtR` `1,658`-byte
 encoded ciphertext -> `1,690`-byte `payload` -> `ZTxIdIrnPaylLeaf`, `cmx`,
 `epk`, compact/full decryption, and `ovk` recovery, plus single-bit mutation
 and Kemeleon rejection-sampling test cases) once the reference implementation
-updates from the earlier `sk_hybrid` / `1,600`-byte prototype to FVK derivation
-and Kemeleon § 5.1.
+updates from the earlier `sk_hybrid` / `1,600`-byte prototype to post-switch
+payment-FVK derivation and Kemeleon § 5.1.
 
 
 # Deployment
@@ -648,7 +706,11 @@ required.
 
 # Reference implementation
 
-* Hybrid note encryption and ML-KEM-1024 helpers (earlier `sk_hybrid` / `1,600`-byte prototype, pending update to FVK derivation and Kemeleon § 5.1 `1,690`-byte payloads):
+* Post-key-switch payment viewing key derivation (`SpendingKeys::payment_viewing_key`
+  in `zakura-client-backend`) and experimental hybrid delivery reference with
+  two `payment_viewing_key` test vectors: `zakura-core/wallet-libraries`
+  `docs/hybrid-delivery.md` [^hybrid-delivery].
+* Hybrid note encryption and ML-KEM-1024 helpers (earlier `sk_hybrid` / `1,600`-byte prototype, pending update to post-switch payment-FVK derivation and Kemeleon § 5.1 `1,690`-byte payloads):
   `zakura-core/common` pull request #1057 (rebased on `main` after #1005,
   superseding #1014).
 
@@ -664,18 +726,23 @@ required.
 * **Parent consensus payload length (`1,690` B).** Coordinate updating
   [^opaque-payloads] (`zcash/zips#1605`) to `1,690` bytes (`90` B above `1,600`
   B, `262` B below `1,952` B).
-* **Hinoki `IronwoodJoinSplit` outputs.** This draft follows the provisional
-  Action-based encoding in [^opaque-payloads]. Under Hinoki
-  `IronwoodJoinSplit` outputs (which have no value commitment `cv`), the base
-  `ock` input to `ock'` substitutes the JoinSplit `rho`-based `ock` derivation
-  (see `zakura-core/common` pull request #1039) while keeping
-  `ZcashIwDlvHybOck` and `out_plaintext = pk_d || K` unchanged.
+* **Hinoki `IronwoodJoinSplit` outputs.** While this ZIP assumes Hinoki (PQ
+  Ironwood) accounts and post-key-switch payment FVKs, its provisional wire
+  formulas still follow the Action-based `cv_net` encoding in
+  [^opaque-payloads]. Under Hinoki `IronwoodJoinSplit` outputs (which have no
+  value commitment `cv`), the base `ock` input to `ock'` substitutes the
+  JoinSplit `rho`-based `ock` derivation (see `zakura-core/common` pull request
+  #1039 and [^hybrid-delivery]) while keeping `ZcashIwDlvHybOck` and
+  `out_plaintext = pk_d || K` unchanged.
 * **Final identifiers and refusal policy.** Finalize `HybridContext` and
   BLAKE2b personalizations upon ZIP assignment, and define default hybrid-only
-  diversifier refusal policies for existing accounts sharing an FVK.
+  diversifier refusal policies for existing accounts sharing a post-switch
+  payment FVK.
 * **PCZT, hardware signers, and KEM migration.** Specify PCZT opaque-payload
-  support, constant-time Kemeleon § 5.1 for constrained signers, automatic
-  sweep policy, and migration to a diversifiable KEM such as Xiphos [^xiphos].
+  support, hardware-signer export of the post-key-switch payment FVK (since
+  legacy UFVK export alone does not supply it), constant-time Kemeleon § 5.1
+  for constrained signers, automatic sweep policy, and migration to a
+  diversifiable KEM such as Xiphos [^xiphos].
 
 
 # References
@@ -708,6 +775,8 @@ required.
 
 [^zip-0248]: [ZIP 248: Extensible Transaction Format](zip-0248.rst)
 
+[^zip-0274]: [ZIP 274: Bonsai: A Post-Quantum Transparent Signature Scheme](zip-0274.md)
+
 [^zip-0307]: [ZIP 307: Light Client Protocol for Payment Detection](zip-0307.rst)
 
 [^zip-0316]: [ZIP 316: Unified Addresses and Unified Viewing Keys](zip-0316.rst)
@@ -733,3 +802,5 @@ required.
 [^full-pq-privacy]: [Draft ZIP: Full Post-Quantum Privacy. Jack Grigg. Branch draft-str4d-full-pq-privacy of zcash/zips.](https://github.com/zcash/zips/tree/draft-str4d-full-pq-privacy)
 
 [^xiphos]: [Draft ZIP: Xiphos: Diversifiable Kopis. Jack Grigg. Branch draft-str4d-full-pq-privacy of zcash/zips.](https://github.com/zcash/zips/tree/draft-str4d-full-pq-privacy)
+
+[^hybrid-delivery]: [Hybrid note delivery (experimental) and test vectors (`docs/hybrid-delivery.md`, `docs/hybrid-delivery-vectors.json`). `zakura-core/wallet-libraries` (`main`).](https://github.com/zakura-core/wallet-libraries/blob/main/docs/hybrid-delivery.md)
