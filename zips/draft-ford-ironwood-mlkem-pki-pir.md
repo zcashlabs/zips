@@ -28,7 +28,8 @@ The notation `||` denotes byte concatenation. For non-negative integers $a$
 and $b > 0$, $\lfloor a / b \rfloor$ denotes integer floor division and
 $a \bmod b$ denotes the remainder. Fixed-width integer encodings are
 little-endian unless stated otherwise. `SHA-256(x)` denotes the 32-byte
-SHA-256 digest of byte sequence $x$.
+SHA-256 digest of byte sequence $x$. `BLAKE2b-256(p, x)` and `BLAKE2b-512(p, x)`
+denote unkeyed 32- and 64-byte BLAKE2b digests with 16-byte personalization $p$.
 
 This document defines the following terms:
 
@@ -50,7 +51,7 @@ Encapsulation key
 Key digest
 
 : The 32-byte network-separated commitment
-  $\underline{\mathsf{D}} = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/registry/v1/ek\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{ek}})$.
+  $\underline{\mathsf{D}} = \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \text{"zcash/ironwood/registry/v1/ek\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{ek}})$.
 
 Canonical rank
 
@@ -382,7 +383,7 @@ registered `ek` is the standard 1,568-byte FIPS 203 encapsulation key passing
 
 The 32-byte key digest is:
 
-$$\underline{\mathsf{D}} = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/registry/v1/ek\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{ek}})$$
+$$\underline{\mathsf{D}} = \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \text{"zcash/ironwood/registry/v1/ek\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{ek}})$$
 
 Wallets SHOULD derive distinct ML-KEM-1024 keypairs per network (achieved
 automatically by per-network derivation of the post-key-switch payment FVK
@@ -395,7 +396,7 @@ The 79-byte short PQ receiver payload is:
 |------:|-------|------|-------------|
 | 11 | `d` | `byte[11]` | Ironwood receiver diversifier. |
 | 32 | `pk_d` | `byte[32]` | Ironwood diversified transmission key. |
-| 32 | `digest` | `byte[32]` | Network-separated SHA-256 key digest $\underline{\mathsf{D}}$. |
+| 32 | `digest` | `byte[32]` | Network-separated BLAKE2b-256 key digest $\underline{\mathsf{D}}$. |
 | 4 | `rank_index` | `u32` (LE) | Canonical zero-based registry rank of $\underline{\mathsf{ek}}$. |
 
 Short PQ receivers MUST be carried under a registered ZIP 316 Unified Address
@@ -720,7 +721,7 @@ and an independently trusted chain view $(h_{\text{tip}}, \underline{\mathsf{anc
    * `entry.rank_index == rank_index`,
    * `entry.digest == D`,
    * `entry.ek` passes FIPS 203 § 7.2 validation (all 1,024 coefficients `< 3329`),
-   * $\mathsf{SHA\text{-}256}(\text{"zcash/ironwood/registry/v1/ek\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \mathsf{entry.ek}) = \underline{\mathsf{D}}$.
+   * $\mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \text{"zcash/ironwood/registry/v1/ek\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \mathsf{entry.ek}) = \underline{\mathsf{D}}$.
 7. Cache $(\underline{\mathsf{D}} \mapsto \mathsf{entry.ek})$ locally.
 
 If any step fails, the client MUST report an error rather than downgrading to
@@ -956,9 +957,9 @@ constructed by `make_valid_ek(1)` where 12-bit coefficient pairs use
 
 | Field | Hex value |
 | --- | --- |
-| `digest` | `6bc21fe4bab66bda5947425105b06566fc12470ce0185adbac1d694b44ad34ac` |
+| `digest` | `dcc2c98b591889661ef465542b06bbcd868a1a3dfbe1010d894cdde4c378425f` |
 | `session_id` | `f8248b9b9f7e67ba69714beee84d0a342e8ef55044320d577beb1cb20d282eee` |
-| `map_sha256` (`X-Map-Sha256`) | `ec9f28f5b1994f90451a64b9bb814d98d8f565b1f40604a297e3ebb6301d1c26` |
+| `map_sha256` (`X-Map-Sha256`) | `afb0976390a01baaa6d9190269d43d2750f0ae8b4724ea9e6991f2589d47afcf` |
 
 
 # Open Issues
