@@ -16,7 +16,7 @@ in all capitals.
 
 This ZIP uses the terminology of the Zcash Protocol Specification
 [^protocol-networks], ZIP 248 [^zip-0248], ZIP 229 [^zip-0229], ZIP 32
-[^zip-0032], ZIP 316 [^zip-0316], ZIP 333 [^zip-0333], and Opaque Action Payloads for Ironwood [^opaque-payloads].
+[^zip-0032], ZIP 316 [^zip-0316], ZIP 333 [^zip-0333], and Opaque Output Payloads for Ironwood [^opaque-payloads].
 
 Definitions:
 
@@ -53,7 +53,7 @@ Refused note
 
 Uniform dummy payload
 : A 1,690-byte opaque payload of fresh CSPRNG uniform bytes (excluding leading
-  `"ZKR1"` and trailing `0x00^32`) attached to non-hybrid actions.
+  `"ZKR1"` and trailing `0x00^32`) attached to non-hybrid JoinSplit outputs.
 
 Notation: `||` is concatenation, `BLAKE2b-256(p, x)` and `BLAKE2b-512(p, x)` use 16-byte personalization `p` (unpersonalized `BLAKE2b-256(x)` omits `p`), `SHA-256(x)` is 32-byte SHA-256, `I2LEOSP_88(j)` is the 11-byte little-endian encoding of an 88-bit ZIP 32 diversifier index `j`, `[a]xN` is `N` bytes of `a`, and `KA^Orchard`, `KDF^Orchard`, and `PRF^ockOrchard` are from [^protocol-ibsd].
 
@@ -100,8 +100,9 @@ CRQC exists to protect funds held on chain. Note confidentiality cannot wait.
 Ciphertexts already recorded on the blockchain remain public forever and cannot
 be re-encrypted retroactively.
 
-Opaque Action Payloads for Ironwood [^opaque-payloads] reserves a fixed
-opaque payload for every action in a Variant 2 bundle and commits to it in consensus.
+Opaque Output Payloads for Ironwood [^opaque-payloads] reserves a fixed
+1,690-byte opaque payload for every output in a Hinoki Variant 1 `(4, 1)`
+`IronwoodJoinSplit` bundle and commits to it in consensus.
 Separating on-chain transport from the encryption protocol lets wallets adopt
 or replace post-quantum KEMs without another network upgrade. Building directly
 on that transport, this ZIP specifies an interoperable ML-KEM-1024 wallet
@@ -136,8 +137,8 @@ Remaining privacy boundaries:
   one external receiver still links payments via static `tag_0` (see
   [^payment-discovery] Open Issues).
 * **Bundle visibility and payload uniformity.** Among conforming wallets, every
-  Variant 2 hybrid output carries a 1,658-byte Kemeleon § 5.1 ciphertext plus
-  32-byte tag (`1,690` B), and non-hybrid outputs carry `1,690` uniform random bytes.
+  Variant 1 `(4, 1)` `IronwoodJoinSplit` hybrid output carries a 1,658-byte compact Kemeleon § 5.1 ciphertext plus
+  32-byte tag (`1,690` B), and non-hybrid outputs (including padding) carry `1,690` uniform random bytes.
   Parent consensus [^opaque-payloads] allows arbitrary bytes, so
   non-conforming (or active Variant 0) bundles remain distinguishable.
 * **Coinbase exposure and sweeping.** Mining to a receiver publishes its
@@ -159,13 +160,13 @@ Remaining privacy boundaries:
 | Post-switch `ovk` (external) | No | No | No | External payments* | No |
 | Post-switch `ovk_internal` | No | Change only* | No | Change* | No |
 
-`*` Given the action and (for hybrid outputs) its `1,690`-byte payload or `ZTxIdIrnPaylLeaf` digest. `raw_fvk` is the post-key-switch payment FVK and derives both `kem_ivk_root_0` and `kem_ivk_root_1`; the hybrid UIVK item is a separate, explicit export from `raw_fvk` exposing only `dk_ext || ivk_ext || kem_ivk_root_0` (no `nk`, `ovk`, or internal change). `†` A legacy pre-switch UFVK alone does not supply `raw_fvk` (which commits to the account's Bonsai key) and cannot view post-switch or hybrid payments.
+`*` Given the JoinSplit output and (for hybrid outputs) its `1,690`-byte payload or `ZTxIdIrnPaylLeaf` digest. `raw_fvk` is the post-key-switch payment FVK and derives both `kem_ivk_root_0` and `kem_ivk_root_1`; the hybrid UIVK item is a separate, explicit export from `raw_fvk` exposing only `dk_ext || ivk_ext || kem_ivk_root_0` (no `nk`, `ovk`, or internal change). `†` A legacy pre-switch UFVK alone does not supply `raw_fvk` (which commits to the account's Bonsai key) and cannot view post-switch or hybrid payments.
 
 
 # Requirements
 
 * Interoperable hybrid payments in the Ironwood pool using fixed `1,690`-byte
-  entries in Opaque Action Payloads for Ironwood [^opaque-payloads] and no other consensus change.
+  entries in Opaque Output Payloads for Ironwood [^opaque-payloads] and no other consensus change.
 * Hybrid note confidentiality against an adversary that knows hybrid receivers and
   can compute Pallas discrete logarithms, with Kemeleon § 5.1 payloads
   indistinguishable from uniform dummy payloads among conforming wallets.
@@ -193,9 +194,13 @@ Remaining privacy boundaries:
 
 ## Applicability
 
-This ZIP applies to Ironwood opaque-payload bundles [^opaque-payloads] with
-fixed `1,690`-byte entries `vOpaquePayloads[i]` (parent consensus [^opaque-payloads] MUST align to `1,690` bytes—`90` B above `1,600` B, `262` B below `1,952` B; see [Open Issues]). Wallets scan other Ironwood
-bundles with the same keys, where only ordinary trial decryption can succeed.
+This ZIP applies to Hinoki Ironwood Variant 1 `(4, 1)` `IronwoodJoinSplit`
+bundles [^opaque-payloads] with fixed `1,690`-byte entries `vOpaquePayloads[i]`
+in JoinSplit-then-output order (unpaired spends, such as inputs `2..9` of a
+`10×2` `KeySwitch10x2` JoinSplit, emit no outputs or payloads; within each
+JoinSplit, output `j` pairs with input nullifier `j` as its `rho`, restarting
+at `0` per JoinSplit). Wallets scan other Ironwood
+bundles (such as historical Variant 0 `(4, 0)` bundles) with the same keys, where only ordinary trial decryption can succeed.
 Scanning covers Ironwood only. Under ZIP 2006 [^zip-2006], third parties
 cannot create new Orchard outputs to an account's addresses, and Sapling uses
 separate keys (deposits proposed disabled in NU9).
@@ -371,8 +376,8 @@ expected `1.75` attempts).
 
 ## Note encryption
 
-For an action whose opaque payload is `payload` (`1,690` bytes, `encoded_ct || tag`), with
-`ephemeralKey`, note commitment `cmx`, net value commitment `cv_net`, scoped
+For a JoinSplit output whose opaque payload is `payload` (`1,690` bytes, `encoded_ct || tag`), with
+`ephemeralKey`, note commitment `cmx`, net value commitment `cv_net` (or JoinSplit `rho`-based `ock` input; see [Open Issues]), scoped
 outgoing viewing key `ovk_use` (external `ovk` or `ovk_internal`), and ML-KEM-1024 shared secret `ss`:
 
 $$\begin{aligned}
@@ -386,23 +391,25 @@ $$\begin{aligned}
 
 Here `sharedSecret` is `KA^Orchard.Agree(esk, pk_d)` for the sender and
 `KA^Orchard.Agree(ivk, epk)` for the recipient [^protocol-ibsd]. `ephemeralKey`
-and `cmx` are their 32-byte wire encodings as they appear in the action, `ss`
+and `cmx` are their 32-byte wire encodings as they appear in the JoinSplit output, `ss`
 is 32 bytes, and `payload` is all `1,690` bytes (`encoded_ct || tag`).
 
 For a hybrid note, `encCiphertext` encrypts the ordinary note plaintext under `K` with the standard AEAD and all-zero 12-byte nonce. With `ovk_use`, `outCiphertext` encrypts `pk_d || K` (64 bytes) under `ock'` with the same AEAD and nonce. Otherwise it is 80 random bytes. Every other output uses ordinary Ironwood note encryption, with `ovk` / `ovk_internal` for payments and random `outCiphertext` for non-payments.
 
 ## Sending
 
-Conforming wallets MUST pay hybrid receivers in Ironwood opaque-payload
-bundles [^opaque-payloads] and apply this section to every Variant 2 bundle:
+Conforming wallets MUST pay hybrid receivers in Hinoki Ironwood Variant 1
+`(4, 1)` `IronwoodJoinSplit` bundles [^opaque-payloads] and apply this section
+to every Variant 1 bundle (enumerating outputs in JoinSplit-then-output order;
+unpaired spends such as `KeySwitch10x2` inputs `2..9` emit no outputs or
+payloads):
 
 * **Hybrid output (payment or change).** Validate `ek` (FIPS 203 § 7.2),
   compute the mandatory non-zero 32-byte tag (`tag_0`, `change_tag_k`, or
   bilateral `tag_c` per [^payment-discovery]), run the Kemeleon § 5.1 retry
   loop for `(ss, encoded_ct)`, set `payload = encoded_ct || tag` (`1,690` B),
   derive `K` from `ss`, and encrypt under `K` ([Note encryption]).
-* **Every other output** (ECDH-only, padding, zero-value outputs paired with
-  a non-dummy spend). Attach a `1,690`-byte uniform dummy payload from a CSPRNG
+* **Every other output** (ECDH-only, padding, zero-value outputs). Attach a `1,690`-byte uniform dummy payload from a CSPRNG
   (resampling if `payload[0..4] == "ZKR1"` or `payload[1658..1690] == 0x00^32`;
   no throwaway encapsulation needed). Encrypt
   ordinarily, except a zero-value dummy paired with a non-dummy spend when
@@ -425,11 +432,14 @@ Sender rules:
   account).
 
 Coinbase transactions MUST NOT use hybrid encryption (ZIP 213 [^zip-0213]
-requires zero-`ovk` recovery), and builders MUST reject hybrid coinbases.
-Variant 2 coinbases carry ordinary ECDH outputs with uniform dummy or chosen
-payloads and stay exempt from refusal once verified on the full transaction.
-Per [^opaque-payloads], a `1,690`-byte payload contributes `5` ZIP 317 logical
-actions per Action (`1 + ceil(1690 / 500) = 5`, same as `1,600` B and `1,952` B).
+requires zero-`ovk` recovery, and Hinoki `(4, 1)` JoinSplits are forbidden in
+coinbase transactions), and builders MUST reject hybrid coinbases.
+Variant 0 coinbases carry ordinary ECDH outputs with no opaque payloads and
+stay exempt from refusal once verified on the full transaction.
+Per [^opaque-payloads], each `1,690`-byte JoinSplit output payload adds `4`
+ZIP 317 logical actions (`ceil(1690 / 500) = 4`, separate from the base
+JoinSplit cost: `8` additional LA for a `2×2` payment or `10×2` key switch,
+`20` additional LA for a `5×5` payment).
 
 ## Receiving
 
@@ -443,13 +453,14 @@ external diversifier indices (ZIP 333 $W_{\text{external}} = 10$ [^zip-0333])
 and `10` consecutive unused internal `change_tag_k` counters, advancing on
 match.
 
-### Action trial decryption
+### JoinSplit output trial decryption
 
-Given an Ironwood action (full, or compact 52-byte prefix), bundle variant,
-optional `1,690`-byte `payload`, and coinbase status:
+Given an Ironwood output (full JoinSplit output with its paired JoinSplit input
+nullifier as `rho`, restarting at `0` per JoinSplit, or compact 52-byte prefix),
+bundle variant, optional `1,690`-byte `payload`, and coinbase status:
 
-1. If Variant 2 with `1,690`-byte `payload` and `payload[0..4] != "ZKR1"`,
-   decode `c = Kemeleon.DecodeCtxtR(payload[0..1658])` once for the action.
+1. If Variant 1 `(4, 1)` with `1,690`-byte `payload` and `payload[0..4] != "ZKR1"`,
+   decode `c = Kemeleon.DecodeCtxtR(payload[0..1658])` once for the output.
 2. For external then internal scope (skipping internal scope for an external UIVK):
     1. If `c` exists, for each watched `dk_{scope,j}` in that scope (or the
        tag-matched `dk_{scope,j}`): compute `ss = ML-KEM.Decaps(dk_{scope,j}, c)`
@@ -461,7 +472,7 @@ optional `1,690`-byte `payload`, and coinbase status:
     2. If hybrid decryption missed and no ordinary match exists yet, run ordinary
        trial decryption with `ivk` and retain any match.
 3. If ordinary matched, return an unauthenticated candidate (compact). On full
-   actions, credit if confirmed coinbase (Variant 0 or ordinary Variant 2) or
+   outputs, credit if confirmed Variant 0 coinbase or
    a legacy non-hybrid-only diversifier; else mark refused.
 4. Otherwise no match.
 
@@ -489,7 +500,7 @@ Recipient rules:
 
 The holder of the post-switch `ovk` (external) or `ovk_internal`
 (change)—including any holder of the post-key-switch payment FVK—recovers an
-output given the action and either the full `1,690`-byte
+output given the JoinSplit output and either the full `1,690`-byte
 `payload` or its 32-byte `ZTxIdIrnPaylLeaf` digest `entry_hash`:
 
 1. If `payload` or `entry_hash` is present, compute `entry_hash` (when given
@@ -536,19 +547,20 @@ yields only `ivk`, not `raw_fvk`); and (3) offline seed restore uses
 ## Kemeleon § 5.1 rejection sampling
 
 Raw FIPS 203 ciphertexts (`1,568` B) are distinguishable from uniform bytes on
-a single action (error rate $\approx 2 \times 10^{-7}$ due to `Compress_11`
+a single output (error rate $\approx 2 \times 10^{-7}$ due to `Compress_11`
 preimage bias mod $3{,}329$; see [^kemeleon-02] § 2), forcing throwaway
 encapsulations without Kemeleon. Kemeleon § 5.1 (`1,658` B + `32` B tag =
 `1,690` B) eliminates throwaway encapsulations, saves `262` B vs. Kemeleon § 4
-(`1,952` B), keeps ZIP 317 at `5` logical actions, and preserves `4`-slot `4k8`
+(`1,952` B), keeps the ZIP 317 payload add-on at `+4` additional logical actions
+per output (`ceil(1690 / 500) = 4`), and preserves `4`-slot `4k8`
 row packing in [^payment-discovery] (`4 * 1,858 = 7,432 <= 8,192` B), at the
 cost of expected `1.75` attempts and constant-time 11,982-bit arithmetic.
 
-| Variant | Ciphertext | Tag | Total | Success | ZIP 317 LA | Discovery `4k8` slots/row |
+| Variant | Ciphertext | Tag | Total | Success | ZIP 317 payload LA | Discovery `4k8` slots/row |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Raw FIPS 203 (needs throwaway) | 1,568 B | 32 B | 1,600 B | 1.00 | 5 | 4 (`1,120` B pad) |
-| **Kemeleon § 5.1 (this ZIP)** | **1,658 B** | **32 B** | **1,690 B** | **~0.57** | **5** | **4 (`760` B pad)** |
-| Kemeleon § 4 (non-rejecting) | 1,920 B | 32 B | 1,952 B | 1.00 | 5 | 3 (`2,132` B pad)* |
+| Raw FIPS 203 (needs throwaway) | 1,568 B | 32 B | 1,600 B | 1.00 | +4 | 4 (`1,120` B pad) |
+| **Kemeleon § 5.1 (this ZIP)** | **1,658 B** | **32 B** | **1,690 B** | **~0.57** | **+4** | **4 (`760` B pad)** |
+| Kemeleon § 4 (non-rejecting) | 1,920 B | 32 B | 1,952 B | 1.00 | +4 | 3 (`2,132` B pad)* |
 
 `*` At `1,952` B, `DiscoveryEntry` is `2,120` B (`4 * 2,120 > 8,192`), cutting `4k8` row capacity by 25%.
 
@@ -699,8 +711,8 @@ payment-FVK derivation and Kemeleon § 5.1.
 
 # Deployment
 
-Wallets can adopt this standard after activation of Opaque Action Payloads for
-Ironwood [^opaque-payloads] (proposed for NU9, aligned to `1,690`-byte payloads). No separate network upgrade is
+Wallets can adopt this standard after activation of Opaque Output Payloads for
+Ironwood [^opaque-payloads] (proposed for NU9, Variant 1 `(4, 1)` `IronwoodJoinSplit` with `1,690`-byte output payloads). No separate network upgrade is
 required.
 
 
@@ -710,9 +722,10 @@ required.
   in `zakura-client-backend`) and experimental hybrid delivery reference with
   two `payment_viewing_key` test vectors: `zakura-core/wallet-libraries`
   `docs/hybrid-delivery.md` [^hybrid-delivery].
-* Hybrid note encryption and ML-KEM-1024 helpers (earlier `sk_hybrid` / `1,600`-byte prototype, pending update to post-switch payment-FVK derivation and Kemeleon § 5.1 `1,690`-byte payloads):
-  `zakura-core/common` pull request #1057 (rebased on `main` after #1005,
-  superseding #1014).
+* Variant 1 `(4, 1)` `IronwoodJoinSplit` `1,690`-byte opaque output payloads and
+  compact Kemeleon § 5.1 hybrid delivery helpers: `zakura-core/common` pull
+  request #1456 (`4f18bd1e`, `crates/orchard/src/bundle/opaque_payloads.rs`,
+  `crates/zcash_keys/src/hybrid/delivery/`).
 
 
 # Open Issues
@@ -723,17 +736,12 @@ required.
   `d || pk_d || ek` (1,611 B), (2) 79-byte short receiver [^pki-pir], and (3)
   96-byte UIVK item `dk_ext || ivk_ext || kem_ivk_root_0`, forbidding
   co-inclusion with a classical Ironwood receiver in one Unified Address.
-* **Parent consensus payload length (`1,690` B).** Coordinate updating
-  [^opaque-payloads] (`zcash/zips#1605`) to `1,690` bytes (`90` B above `1,600`
-  B, `262` B below `1,952` B).
-* **Hinoki `IronwoodJoinSplit` outputs.** While this ZIP assumes Hinoki (PQ
-  Ironwood) accounts and post-key-switch payment FVKs, its provisional wire
-  formulas still follow the Action-based `cv_net` encoding in
-  [^opaque-payloads]. Under Hinoki `IronwoodJoinSplit` outputs (which have no
-  value commitment `cv`), the base `ock` input to `ock'` substitutes the
-  JoinSplit `rho`-based `ock` derivation (see `zakura-core/common` pull request
-  #1039 and [^hybrid-delivery]) while keeping `ZcashIwDlvHybOck` and
-  `out_plaintext = pk_d || K` unchanged.
+* **Hinoki `IronwoodJoinSplit` `ock` input.** Under Hinoki Variant 1 `(4, 1)`
+  `IronwoodJoinSplit` outputs (which have no value commitment `cv_net`), the
+  base `ock` input to `ock'` substitutes the JoinSplit `rho`-based `ock`
+  derivation (see `zakura-core/common` pull request #1456 and [^hybrid-delivery])
+  while keeping `ZcashIwDlvHybOck` and `out_plaintext = pk_d || K` unchanged;
+  reconcile the `ock` formula once the final key derivation schedule is locked.
 * **Final identifiers and refusal policy.** Finalize `HybridContext` and
   BLAKE2b personalizations upon ZIP assignment, and define default hybrid-only
   diversifier refusal policies for existing accounts sharing a post-switch
@@ -789,9 +797,9 @@ required.
 
 [^zip-2006]: [ZIP 2006: Restricting Transfers into the Orchard Pool](zip-2006.md)
 
-[^opaque-payloads]: [Draft ZIP: Opaque Action Payloads for Ironwood](https://github.com/zcash/zips/pull/1605)
+[^opaque-payloads]: [Draft ZIP: Opaque Output Payloads for Ironwood](https://github.com/zcash/zips/pull/1605)
 
-[^lwp-opaque-payloads]: [Draft ZIP: Light Client Protocol Extensions for Ironwood Opaque Action Payloads](draft-ford-lightwallet-ironwood-opaque-payloads.md)
+[^lwp-opaque-payloads]: [Draft ZIP: Light Client Protocol Extensions for Ironwood Opaque Output Payloads and Recovery Witnesses](draft-ford-lightwallet-ironwood-opaque-payloads.md)
 
 [^pki-pir]: [Draft ZIP: On-Chain ML-KEM-1024 Key Registry and PIR Lookup for Ironwood](draft-ford-ironwood-mlkem-pki-pir.md)
 
