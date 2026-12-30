@@ -60,7 +60,9 @@ Discovery tag
   `1658..1690` of every hybrid payment's fixed `1,690`-byte opaque payload
   (including self-change) so that the recipient can retrieve its Kemeleon § 5.1
   ciphertext and compact action fields privately via PIR without scanning
-  compact blocks or running blind trial decapsulation.
+  compact blocks or running blind trial decapsulation. Its leading 16 bytes
+  (`lookup = tag[0..16]`, `DISCOVERY_LOOKUP_BYTES = 16`) key PIR placement and
+  the `K = 4` cap; for channel and change tags, `tag[16..32]` binds to `cmx`.
 
 Adaptive discovery span
 
@@ -125,14 +127,14 @@ Ironwood variant 1 `(4, 1)` `IronwoodJoinSplit`):
   matched `action_pos` values to `wallet-pir` Enhance PIR (`/enhance/v1/query`,
   `653 B`) to retrieve full notes, memos, and `outCiphertext` privately—with
   zero compact-block scans and zero `GetTransaction` calls.
-* **Per-tag capped 4k8 bucket-row segments plus lossless public spill.**
+* **Per-lookup-prefix capped 4k8 bucket-row segments plus lossless public spill.**
   Spans partition entries into exact `n_buckets` power-of-two buckets
-  (`1..=64`), admit at most `K = 4` entries per tag into primary PIR tables
+  (`1..=64`), admit at most `K = 4` entries per 16-byte `lookup` into primary PIR tables
   (`DISCOVERY_TAG_CAP_PER_SPAN = 4`), search placement seeds `0..64` for
   collision-free packing (`<= 4` entries per row, mean load $\lambda = 0.50$,
   64-seed overflow probability $1.15 \times 10^{-19}$), pack up to `8`
   segments per bucket (`MAX_SEGMENTS = 8`, smallest-seed min-spill
-  tie-breaking), and place any excess (5th+ duplicate tag or post-segment-7
+  tie-breaking), and place any excess (5th+ matching 16-byte `lookup` or post-segment-7
   overflow) into a canonical, bounded Public Spill File (`<= 4,416,466 B`)
   served at `GET /discovery/v1/spill/{spill_sha256}` and fetched uniformly by
   every wallet whenever `spill_entries_count > 0`. Every accepted entry is
@@ -177,9 +179,9 @@ four design challenges:
    recover mixed-transaction ids via Transparent Txid Display PIR when needed,
    and resolve spend state/witnesses via Nullifier PIR or recovery-witness PIR
    [^lwp-opaque-payloads].
-2. **Bounding per-tag table occupancy without dropping entries or halting.**
-   An unbounded duplicate-tag flood against a single tag would exhaust an
-   8-segment bucket and halt publication for every wallet. Enforcing a per-tag
+2. **Bounding per-lookup table occupancy without dropping entries or halting.**
+   An unbounded flood against a single 16-byte lookup prefix would exhaust an
+   8-segment bucket and halt publication for every wallet. Enforcing a per-lookup
    primary admission cap of `K = 4` inside `4k8` bucket-row segment tables
    (`n_buckets <= 64`, `MAX_SEEDS = 64`, `MAX_SEGMENTS = 8`) paired with a
    lossless, bounded Public Spill File (`<= 4,416,466 B`) fetched uniformly by
@@ -234,7 +236,7 @@ four design challenges:
   `wallet-pir` Enhance PIR (`/enhance/v1/query`, `653 B`), never raw
   `GetTransaction`.
 * **Cross-span unlinkability:** Mixing `epoch_id` into the placement hash
-  ensures that polling the same `tag` across different spans maps to unrelated
+  ensures that polling the same 16-byte `lookup` across different spans maps to unrelated
   buckets and row indices.
 * **Deterministic cross-publisher agreement:** Independent publishers following
   canonical Zcash blocks derive byte-identical segment tables, `running_hash`
@@ -304,7 +306,7 @@ entry (including malformed `"ZKR1"` entries).
 ## Scope-salted placement and duplicate-tag preservation
 
 Because `epoch_id` enters `zcash/ironwood/discovery/v1/place\0`, a repeated
-`tag` (such as a public donation address `tag_0`) maps to unrelated buckets
+16-byte `lookup` (such as a public donation address `tag_0[0..16]`) maps to unrelated buckets
 and rows in each span, preventing bucket-correlation across spans. All
 duplicate-tag entries are preserved in strictly non-decreasing
 `(height, tx_index, action_index)` order so zero legitimate payments are
@@ -330,7 +332,7 @@ silently overwritten.
    `GetTransaction` calls on matches.
 4. **Lossless bounded bucket-row plus spill placement:** Publishers MUST place
    every valid entry into deterministic `4k8` bucket-row segment tables
-   (`K = 4` per tag in primary tables, `MAX_BUCKETS = 64`, `MAX_SEEDS = 64`,
+   (`K = 4` per 16-byte `lookup` in primary tables, `MAX_BUCKETS = 64`, `MAX_SEEDS = 64`,
    `MAX_SEGMENTS = 8`) or the span's canonical Public Spill File
    (`<= 4,416,466 B`), preserving `entries_count == pir_entries_count + spill_entries_count`
    so publication never drops an entry or halts on adversarial tag distributions.
@@ -464,15 +466,19 @@ if bytes `0..4 == "ZKR1"` or bytes `1658..1690 == 0x00^32`).
 For the initial payment to a recipient's PQ receiver
 $(\underline{\mathsf{d}}, \underline{\mathsf{pk\_d}}, \underline{\mathsf{D}})$:
 
-$$\mathsf{tag}_0 = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/first-contact\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{d}} \mathbin{\|} \underline{\mathsf{pk\_d}} \mathbin{\|} \underline{\mathsf{D}})$$
+$$\mathsf{tag}_0 = \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \text{"zcash/ironwood/discovery/v1/first-contact\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{d}} \mathbin{\|} \underline{\mathsf{pk\_d}} \mathbin{\|} \underline{\mathsf{D}})$$
 
 ### Bilateral follow-up channel tag (`tag_c`)
 
-Once a sender and recipient establish a shared 32-byte ML-KEM-1024 secret
-$\underline{\mathsf{ss}}$ from a first-contact payment, subsequent payments
-along that bilateral channel SHOULD use monotonic counter $c \ge 1$:
+From the first-contact 32-byte hybrid $\underline{\mathsf{note\_key}}$ (learned on decryption or
+recovered via `ovk`), derive $\underline{\mathsf{channel\_secret}} = \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwChanSec1"},\; \underline{\mathsf{note\_key}})$.
+Subsequent payments along that channel SHOULD use monotonic counter $c \ge 1$:
 
-$$\mathsf{tag}_c = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/channel\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{ss}} \mathbin{\|} c_{\text{u64 LE}})$$
+$$\begin{aligned}
+\mathsf{lookup}_c &= \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \text{"zcash/ironwood/discovery/v1/channel\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{channel\_secret}} \mathbin{\|} c_{\text{u64 LE}})[0..16] \\
+\mathsf{bind}_c &= \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \text{"zcash/ironwood/discovery/v1/channel-bind\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{channel\_secret}} \mathbin{\|} c_{\text{u64 LE}} \mathbin{\|} \underline{\mathsf{cmx}})[0..16] \\
+\mathsf{tag}_c &= \mathsf{lookup}_c \mathbin{\|} \mathsf{bind}_c
+\end{aligned}$$
 
 ### Private self-change tag (`change_tag`)
 
@@ -489,10 +495,14 @@ $$\underline{\mathsf{change\_tag\_key}} = \mathsf{BLAKE2b\text{-}256}(\text{"Zca
 and assign monotonic counter $k \ge 0$ to each self-change output (skipping $k$
 if $\mathsf{change\_tag}_k = \mathtt{0x00}^{32}$):
 
-$$\mathsf{change\_tag}_k = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/change\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{change\_tag\_key}} \mathbin{\|} k_{\text{u64 LE}})$$
+$$\begin{aligned}
+\mathsf{change\_lookup}_k &= \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \text{"zcash/ironwood/discovery/v1/change\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{change\_tag\_key}} \mathbin{\|} k_{\text{u64 LE}})[0..16] \\
+\mathsf{change\_bind}_k &= \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \text{"zcash/ironwood/discovery/v1/change-bind\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{change\_tag\_key}} \mathbin{\|} k_{\text{u64 LE}} \mathbin{\|} \underline{\mathsf{cmx}})[0..16] \\
+\mathsf{change\_tag}_k &= \mathsf{change\_lookup}_k \mathbin{\|} \mathsf{change\_bind}_k
+\end{aligned}$$
 
 During seed or post-switch payment-FVK restoration, wallets MUST scan
-`change_tag_k` sequentially
+`change_lookup_k` sequentially (verifying full `change_tag_k` against `entry.cmx`)
 with the normative gap window `DISCOVERY_GAP_LIMIT = 10` consecutive unused
 counters (matching ZIP 333's external window $W_{\text{external}} = 10$
 [^zip-0333]), advancing the window whenever a match authenticates under the
@@ -512,7 +522,8 @@ onward into contiguous, non-overlapping adaptive spans indexed by zero-based
 | `DISCOVERY_MAX_BUCKETS` | `64` | Maximum power-of-two buckets per span |
 | `DISCOVERY_MAX_SEEDS` | `64` | Placement seeds searched per scope / segment (`0..64`) |
 | `DISCOVERY_MAX_SEGMENTS` | `8` | Maximum segments per bucket before spilling to public spill file |
-| `DISCOVERY_TAG_CAP_PER_SPAN` | `4` | Per-tag primary PIR table admission cap (`K = 4`) |
+| `DISCOVERY_LOOKUP_BYTES` | `16` | Leading predictable lookup prefix (`tag[0..16]`) used for PIR placement and matching |
+| `DISCOVERY_TAG_CAP_PER_SPAN` | `4` | Per-16-byte-`lookup` primary PIR table admission cap (`K = 4`) |
 | `DISCOVERY_SPILL_BYTES_MAX` | `4,416,466` | Upper bound on one span's public spill file (`2,377 * 1,858 B`) |
 | `DISCOVERY_GAP_LIMIT` | `10` | Normative consecutive unused address / `change_tag_k` restoration window (aligned with ZIP 333 $W_{\text{external}} = 10$) |
 | `FINALITY_DEPTH_BLOCKS` | `1,000` | Finality depth matching node rollback ceiling |
@@ -598,15 +609,15 @@ For a span with `entries_count` valid entries (in canonical
    `pir_entries_count = 0`, `spill_entries_count = 0`,
    `spill_sha256 = SHA-256("")`, and `tables = []`.
 2. Enforce `entries_count <= DISCOVERY_SPAN_ENTRIES_HARD_MAX (2,377)`.
-3. **Per-tag admission cap (`K = 4`).** Admit the first `4` entries per
-   distinct `tag` into primary PIR placement; route the 5th and subsequent
-   entries for any tag directly to the canonical Public Spill File.
+3. **Per-lookup admission cap (`K = 4`).** Admit the first `4` entries per
+   16-byte `lookup = entry.tag[0..16]` into primary PIR placement; route the 5th
+   and subsequent entries for that `lookup` to the canonical Public Spill File.
 4. Choose `n_buckets` as the exact smallest power of two in `1..=64` such that
    `ceil(entries_count / 2,048) <= n_buckets` (`discovery_n_buckets_for(entries_count)`).
    Clients and verifiers MUST reject any descriptor whose `n_buckets` does not
    equal this exact value.
 5. Define the placement hash:
-   $$\mathsf{h}(\mathsf{seed}, \mathsf{tag}) = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/place\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \mathsf{epoch\_id}_{\text{LE}} \mathbin{\|} \mathsf{seed}_{\text{LE}} \mathbin{\|} \mathsf{tag})$$
+   $$\mathsf{h}(\mathsf{seed}, \mathsf{lookup}) = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/place\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \mathsf{epoch\_id}_{\text{LE}} \mathbin{\|} \mathsf{seed}_{\text{LE}} \mathbin{\|} \mathsf{lookup})$$
    $$\mathsf{bucket} = \mathsf{u32\_LE}(h[4..8]) \bmod \mathsf{n\_buckets}, \qquad \mathsf{row} = \mathsf{u32\_LE}(h[0..4]) \bmod 4096$$
 6. Search `seed` in `0..64` (smallest seed wins) for a placement of all
    primary entries where every `(bucket, row)` holds at most `4` entries. If
@@ -724,18 +735,19 @@ $(h_{\text{tip}}, \underline{\mathsf{anchor\_hash}})$:
    `GET /discovery/v1/map/chunks/{chunk_id}` and verify against
    `chunk_sha256s`.
 2. **Bucket-row segment queries and uniform spill fetch.** For each unscanned
-   non-empty span and each watched `tag`, compute `bucket` using `scope_seed`
+   non-empty span and each watched 16-byte `lookup`, compute `bucket` using `scope_seed`
    and `n_buckets`. For every segment in that bucket, compute `row_index` using
    that segment's `seed`, fetch/verify the `45,056`-byte public setup, send one
    `POST /discovery/v1/query/{session_id}`, verify strict `0x00` row padding
-   (`760` trailing bytes), and collect all entries with `entry.tag == tag`.
+   (`760` trailing bytes), and collect candidate entries with `entry.tag[0..16] == lookup`.
    Whenever `spill_entries_count > 0`, wallets MUST uniformly fetch
    `GET /discovery/v1/spill/{spill_sha256}` (bounded at `4,416,466 B`), verify
    its exact byte length, SHA-256, canonical sort order, and height bounds
-   `[start_height, end_height]`, and scan it locally for watched tags. Wallets
+   `[start_height, end_height]`, and collect candidates with `entry.tag[0..16] == lookup`. Wallets
    send dummy bucket lookups when padding query counts across spans or clients.
 3. **Local compact 52-byte trial decryption (zero compact blocks).** For
-   each matched `DiscoveryEntry`, decode
+   each candidate `DiscoveryEntry`, verify full 32-byte `entry.tag` in constant time
+   using `entry.cmx` (bytes `1742..1774`) before decapsulation; for verified entries, decode
    `c = Kemeleon.DecodeCtxtR(entry.encoded_kem_ciphertext)` (`0..1658`) per
    [^kemeleon-02], decapsulate `c` with the per-diversifier
    $\underline{\mathsf{dk}}_{\mathsf{scope}, j}$ bound to the matched tag,
@@ -770,8 +782,8 @@ $(h_{\text{tip}}, \underline{\mathsf{anchor\_hash}})$:
    `encoded_kem_ciphertext`. (Indexers retain `vOpaquePayloads` for Enhance PIR
    and discovery lookups, so `leaf_hash` stays available across sender
    recovery.)
-6. **Follow-up chaining.** When `tag_0` or `tag_c` matches, add
-   `channel_tag(ss, c + 1)` to the watched tag set and scan forward.
+6. **Follow-up chaining.** After authenticated `tag_0` decryption, derive
+   `channel_secret = BLAKE2b-256("ZakuraIwChanSec1", note_key)` and watch `lookup_1`; after authenticated `tag_c`, watch `lookup_{c+1}`.
 
 ## Offline recovery, archival retention, and seed restoration
 
@@ -788,7 +800,7 @@ aligned across [^hybrid-mlkem1024] and [^lwp-opaque-payloads]), and for seed or
 payment-FVK restoration MUST likewise initialize the internal `change_tag_k`
 gap window to `10` consecutive unused counters. Wallets derive
 payment-FVK-rooted per-diversifier keypairs, `tag_0`, and (for seed or payment
-FVK) `change_tag_k`, scan all spans from birthday height onward, advance the
+FVK) `change_lookup_k`, scan all spans from birthday height onward, advance the
 corresponding gap window on authenticated hits, and chain `tag_c` forward until
 a full pass finds no new matches.
 
@@ -886,12 +898,12 @@ PIR with zero compact blocks and zero `GetTransaction`.
 
 * **Untrusted inputs and streaming bounds.** Publishers MUST reject all-zero
   tags, skip `"ZKR1"`-prefixed actions without indexing them as discovery
-  entries, enforce `K = 4` per-tag primary admission with lossless bounded
+  entries, enforce `K = 4` per-16-byte-`lookup` primary admission with lossless bounded
   spilling (`<= 4,416,466 B`), and preserve
   `entries_count == pir_entries_count + spill_entries_count`. Clients MUST
   bound HTTP reads (`4 MiB` map/chunks, `4,416,466 B` spill file, `45,056 B`
   setup, `10,292 B` query reply), verify strict `0x00` row padding (`760`
-  trailing bytes), verify `session_id` and `spill_sha256` content hashes, and
+  trailing bytes), verify `session_id`, `spill_sha256`, and full 32-byte `cmx`-bound tags, and
   fail closed on any mismatch.
 * **Mandatory full-ciphertext authentication.** Because `encCiphertext[0..52]`
   carries no Poly1305 tag, wallets MUST authenticate the full `580`-byte note
@@ -907,7 +919,7 @@ PIR with zero compact blocks and zero `GetTransaction`.
   explicitly exported 96-byte hybrid UIVK item
   (`dk_ext || ivk_ext || kem_ivk_root_0`). Wallet
   implementations MUST NOT log or serialize `raw_fvk`, `kem_ivk_root_scope`,
-  `kem_seed`, `dk`, `ss`, or `change_tag_key` in debug output, and MUST follow
+  `kem_seed`, `dk`, `ss`, `channel_secret`, or `change_tag_key` in debug output, and MUST follow
   the Kemeleon § 5.1 constant-time and secret-randomness requirements of
   [^hybrid-mlkem1024].
 
@@ -949,7 +961,7 @@ deterministic test coverage for:
   KDF BLAKE2b vectors).
 * `1,858`-byte `DiscoveryEntry` encoding/decoding, `4`-slot row packing with
   strict `760`-byte `0x00` padding, and `EnhancePirHandoff` field preservation.
-* Deterministic `4k8` bucket-row placement with per-tag cap `K = 4` and
+* Deterministic `4k8` bucket-row placement with per-16-byte-`lookup` cap `K = 4` and
   lossless bounded Public Spill File (`n_buckets <= 64`, `MAX_SEEDS = 64`,
   `MAX_SEGMENTS = 8`, `DISCOVERY_SPAN_ENTRIES_TARGET = 2,048`,
   `DISCOVERY_SPILL_BYTES_MAX = 4,416,466 B`), duplicate-tag stress tests
@@ -957,7 +969,7 @@ deterministic test coverage for:
   and live native P8 HTTP round-trips inside `pir-query-server` verifying `404`
   on removed routes and `200 OK` on chunk/spill routes.
 
-**TODO:** Regenerate the frozen cross-implementation hex vectors in
+Frozen cross-implementation hex vectors (16-byte `lookup = 0x55^16`) in
 `ironwood-shared` for the updated `1,858`-byte `DiscoveryEntry` layout
 (`encoded_kem_ct = 0x56^1658`, `tag = 0x55^32`, `760`-byte row padding) with
 `genesis_hash = 0x10^32`, `epoch_id = 0`, `public_sha256 = 0x30^32`, and 10
@@ -967,17 +979,27 @@ entries at `height = 100`, `tx_index = 0..10`, `action_index = 0`,
 
 | Field | Value |
 | --- | --- |
-| Placement summary | `n_buckets = 1`, `scope_seed = 0`, `seg0_seed = 0`, `pir = 4`, `spill = 6` |
-| `seg0.rows_sha256` | `TODO` (recompute for `1,858`-byte `DiscoveryEntry` and `760`-byte row padding) |
-| `spill_sha256` | `TODO` (recompute for `6 * 1,858 = 11,148`-byte spill file) |
-| `seg0.session_id` | `TODO` (recompute from updated `seg0.rows_sha256`) |
+| Placement summary | `n_buckets = 1`, `scope_seed = 0`, `seg0_seed = 0`, `row = 3880`, `pir = 4`, `spill = 6` |
+| `seg0.rows_sha256` | `8597cd177d1fc30a3dbe9528b7dda22f364b6563478950dbf582e2e5772eed32` |
+| `spill_sha256` | `8d7a8c5275713a5b043e273015adc50469bd0f3bd10c11e9e9d59802915bb5b9` |
+| `seg0.session_id` | `bc88206c82b25d6089cbcb75842e9e1066781f6cd8bb00bd3a0a81e3c34cfec6` |
+
+Tag vectors (`common@7876b5ae` `hybrid-delivery-vectors.json`, `genesis_hash = 382c4a332661c7ed0671f32a34d724619f086c61873bce7c99859dd9920aa605`, `secret = 0x03^32`, `cmx = 0x04^32`):
+
+| Vector | Hex value |
+| --- | --- |
+| `ek_digest` (acct 0, ext 0) | `ea4c1a55320dcb9374111f5fd14af33b7c315fad72e575f77d8e8ede821df128` |
+| `first_tag` (acct 0, ext 0) | `7a51f5c62e84b2711d7c3a0369416dd84d46193bf31d8e6c9fce2f78b3db7c1f` |
+| `channel_secret` (`note_key = 30f07f0088013c5f0e2ea3b38d1e8534ea94d42930f2d6a3498c9872519faa4f`) | `d8d7d7a6724bf468a88213fd790e2268277b5616800298e29e48d7ec49e36db2` |
+| `change_tag` (`k = 0` / `2^40`) | `b36dabb1ac03f7925b903c823ec52c056009064bb7f81745aea1876b06709e05` / `4b3d6da04a1ad29d9294429e788c2a2221b8d195803f5217cebae31fe0965693` |
+| `channel` `tag_c` (`c = 1` / `2^40`) | `9f8eafca1b790eb6e8156ad9a95584ed1a82d71ff6380603a9064db989acb3d6` / `6f4b91a4a1614646c05d92bdab3ac3f9760853296f1cf7126ea7ef7ab566f710` |
 
 
 # Open Issues
 
 * **Bilateral follow-up channel (`tag_c`) design hazards.** The current
-  bilateral follow-up tag construction (`tag_c` chained from `ss`) remains an
-  open design problem prior to standardization across five areas:
+  bilateral follow-up tag construction (`tag_c` from `channel_secret(note_key)`) remains an
+  open design problem prior to standardization across four areas:
   1. *Dust-driven watched-tag inflation:* Any sender with a recipient's address
      can send small dust payments using `tag_0` to force the wallet to expand
      its watched `tag_c` set across counterparties.
@@ -990,10 +1012,6 @@ entries at `height = 100`, `tx_index = 0..10`, `action_index = 0`,
   4. *Decrypt-gated ratcheting:* Advancing `c` only after full `580`-byte
      Poly1305 authentication (never on an unauthenticated `52`-byte prefix) is
      required to prevent spoofed tags from desynchronizing channel state.
-  5. *Sender seed-restore loss of `ss`:* Because `ss` is ephemeral to the
-     sender's encapsulation unless recovered from sender outgoing storage, a
-     sender restoring from seed cannot recompute `tag_c` for historical
-     bilateral channels without persisting or re-deriving `ss`.
 * **Repeat-channel ratcheting and RAM efficiency.** Evaluate separating tag
   lookup from ciphertext fetch via a Receiver-style directory + companion table
   (or introducing a future compact repeat-channel bundle variant) to lower
