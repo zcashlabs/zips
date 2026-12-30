@@ -84,11 +84,12 @@ Companion onboarding specification
 Companion payment discovery specification
 
 : The companion draft ZIP specifying Payment Discovery PIR
-  (`ironwood-discovery-pir/v1`, `/discovery/v1`, fixed `1,600`-byte payloads
-  with `kem_ct(1,568) || tag(32)` for direct trial-decryption compatibility),
-  `4k8` bucket-row segment tables, Enhance PIR handoff, deterministic
-  ML-KEM-1024 seed derivation, and offline seed restoration
-  [^payment-discovery].
+  (`ironwood-discovery-pir/v1`, `/discovery/v1`, fixed `1,690`-byte payloads
+  with `encoded_ct(1,658) || tag(32)` using Kemeleon § 5.1 rejection sampling
+  [^kemeleon-02] and mandatory discovery tags for direct trial-decryption
+  compatibility), `4k8` bucket-row segment tables, Enhance PIR handoff,
+  FVK-rooted per-diversifier ML-KEM-1024 derivation, and offline seed
+  restoration with the normative 10-address gap window [^payment-discovery].
 
 
 # Abstract
@@ -108,14 +109,21 @@ plain key lookups reveal whom a sender intends to pay.
 This ZIP specifies an optional Phase-2 wallet extension: a deterministic,
 chain-derived public key registry and single-server Private Information
 Retrieval (PIR) lookup protocol (`/registry/v1`) riding on the fixed
-`1,600`-byte Opaque Action Payloads for Ironwood [^opaque-payloads]:
+`1,690`-byte Opaque Action Payloads for Ironwood [^opaque-payloads] (carrying
+a `1,658`-byte Kemeleon § 5.1 ciphertext plus a mandatory `32`-byte discovery
+tag for payments [^hybrid-mlkem1024]; `90` bytes above the earlier `1,600`-byte
+proposal and `262` bytes below `1,952` bytes):
 
 * **Chain-derived ek-only publication (ZKR1).** Registration actions carry
-  `"ZKR1"(4) || ek(1,568) || 0x00^28` (`1,600` bytes) inside
+  `"ZKR1"(4) || ek(1,568) || 0x00^118` (`1,690` bytes) inside
   `vOpaquePayloads`. Ironwood receivers
   $(\underline{\mathsf{d}}, \underline{\mathsf{pk_d}})$ are never published
-  on-chain. Every independent publisher deterministically maps canonical blocks
-  to byte-identical PIR tables.
+  on-chain. Per-diversifier ML-KEM-1024 keys are derived from the account's
+  standard Ironwood full viewing key (`raw_fvk`) rather than a separate
+  spending-key tree, preserving UFVK watch-only/auditor/hardware-wallet
+  visibility and UIVK incoming-only viewing [^hybrid-mlkem1024]. Every
+  independent publisher deterministically maps canonical blocks to
+  byte-identical PIR tables.
 * **Direct-addressed $O(1)$ PIR retrieval.** A 79-byte short PQ receiver
   carries a 4-byte $\mathsf{rank\_index}$ alongside the 32-byte key digest
   $\underline{\mathsf{D}}$. Senders compute the exact `(table, row, slot)`
@@ -129,10 +137,11 @@ Retrieval (PIR) lookup protocol (`/registry/v1`) riding on the fixed
   finality depth of current Zcash full nodes and permitting permanent client
   caching of public setup material for finalized tables.
 * **Companion Payment Discovery PIR (/discovery/v1).** Optional
-  recipient-side ciphertext discovery over fixed `1,600`-byte payloads
-  (`kem_ct(1,568) || tag(32)`), `4k8` bucket-row segment tables, Enhance PIR
-  handoff, deterministic ML-KEM-1024 derivation, and offline seed recovery are
-  specified in the companion Payment Discovery PIR ZIP [^payment-discovery].
+  recipient-side ciphertext discovery over fixed `1,690`-byte payloads
+  (`encoded_ct(1,658) || tag(32)`), `4k8` bucket-row segment tables, Enhance
+  PIR handoff, FVK-rooted per-diversifier ML-KEM-1024 derivation, and offline
+  seed recovery (`10`-address gap window) are specified in the companion
+  Payment Discovery PIR ZIP [^payment-discovery].
 
 This ZIP does not change Zcash consensus rules, the Ironwood circuit, or note
 commitments. Receiving post-quantum private payments directly with full public
@@ -151,14 +160,15 @@ protect note confidentiality against such an adversary.
 
 Deriving note encryption keys from a hybrid of ECDH and ML-KEM-1024 [^fips-203]
 addresses harvest-now-decrypt-later confidentiality, and Opaque Action Payloads
-for Ironwood [^opaque-payloads] provides a fixed `1,600`-byte per-action opaque
-payload (`vOpaquePayloads`, with no per-bundle length prefix) for carrying KEM
-ciphertexts without fixing a scheme in consensus. Base ML-KEM-1024 works with
-zero extra infrastructure by embedding $\underline{\mathsf{ek}}$ directly in
-full-key addresses and running direct trial decapsulation. As wallets scale to
-static printed QR codes and mobile light clients, however, standard
-(non-diversified) ML-KEM-1024 introduces three optional UX and performance
-challenges:
+for Ironwood [^opaque-payloads] provides a fixed `1,690`-byte per-action opaque
+payload (`vOpaquePayloads`, with no per-bundle length prefix) for carrying
+Kemeleon § 5.1 obfuscated KEM ciphertexts (`1,658` bytes) plus mandatory
+`32`-byte discovery tags without fixing a scheme in consensus. Base ML-KEM-1024
+works with zero extra infrastructure by embedding $\underline{\mathsf{ek}}$
+directly in full-key addresses and running direct trial decapsulation. As
+wallets scale to static printed QR codes and mobile light clients, however,
+standard (non-diversified) ML-KEM-1024 introduces three optional UX and
+performance challenges:
 
 1. **Key distribution without inflating static addresses or introducing a
    trusted directory.** A static QR code carrying a 1,568-byte ML-KEM-1024
@@ -326,18 +336,40 @@ discovery spans on a fixed schedule independent of observed traffic.
 
 # Specification
 
-## Key digest and short PQ receiver
+## Key derivation and short PQ receiver
 
 Let $\underline{\mathsf{genesis\_hash}}$ be the 32-byte genesis block hash of
-the active Zcash network in protocol byte order, and let
-$\underline{\mathsf{ek}}$ be a 1,568-byte ML-KEM-1024 encapsulation key passing
-FIPS 203 § 7.2 input validation [^fips-203].
+the active Zcash network in protocol byte order. Matching
+[^hybrid-mlkem1024] and [^payment-discovery], wallets derive independent
+per-diversifier ML-KEM-1024 key pairs from the account's standard 96-byte
+Ironwood full viewing key $\underline{\mathsf{raw\_fvk}} = \mathsf{ak} \mathbin{\|} \mathsf{nk} \mathbin{\|} \mathsf{rivk}$
+[^protocol-orchard-fvk] (not from a separate `sk_hybrid` spending-key tree) via
+a scope-separated KEM incoming root ($\mathsf{scope} = \mathtt{0x00}$ for
+external receivers, $\mathtt{0x01}$ for internal):
+
+$$\begin{aligned}
+\underline{\mathsf{kem\_ivk\_root}}_{\mathsf{scope}} &= \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwKemRoot\_\_"},\; \mathtt{0x01} \mathbin{\|} \mathsf{scope} \mathbin{\|} \underline{\mathsf{raw\_fvk}}) \\
+\underline{\mathsf{kem\_seed}}(\mathsf{scope}, j) &= \mathsf{BLAKE2b\text{-}512}(\text{"ZcashIwDivKemSd\_"},\; \underline{\mathsf{kem\_ivk\_root}}_{\mathsf{scope}} \mathbin{\|} \mathsf{I2LEOSP}_{88}(j))
+\end{aligned}$$
+
+with $(\underline{\mathsf{ek}}_{\mathsf{scope}, j}, \underline{\mathsf{dk}}_{\mathsf{scope}, j}) = \mathsf{ML\text{-}KEM.KeyGen\_internal}(\underline{\mathsf{kem\_seed}}[0..32],\; \underline{\mathsf{kem\_seed}}[32..64])$,
+where $j$ is the 88-bit ZIP 32 diversifier index [^zip-0032] of the paired
+Ironwood receiver $(\underline{\mathsf{d}}_{\mathsf{scope}, j}, \underline{\mathsf{pk\_d}}_{\mathsf{scope}, j})$.
+Because `raw_fvk` is carried in existing ZIP 316 UFVKs, auditors, watch-only
+wallets, and hardware-wallet companion apps derive every external and internal
+`ek` and `dk` automatically; incoming-only UIVK holders carrying the 96-byte
+hybrid Ironwood IVK item `dk_ext || ivk_ext || kem_ivk_root_0`
+[^hybrid-mlkem1024] derive every external `(d_j, pk_{d,j}, ek_{0,j})` and its
+registration digest without learning `nk`, `ovk`, or internal keys. Each
+registered `ek` is the standard 1,568-byte FIPS 203 encapsulation key passing
+§ 7.2 input validation [^fips-203].
 
 The 32-byte key digest is:
 
 $$\underline{\mathsf{D}} = \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/registry/v1/ek\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{ek}})$$
 
-Wallets SHOULD derive distinct ML-KEM-1024 keypairs per network so that raw
+Wallets SHOULD derive distinct ML-KEM-1024 keypairs per network (achieved
+automatically by ZIP 32 `coin_type` separation of `raw_fvk`) so that raw
 $\underline{\mathsf{ek}}$ bytes are not correlated across Mainnet and Testnet.
 
 The 79-byte short PQ receiver payload is:
@@ -349,22 +381,27 @@ The 79-byte short PQ receiver payload is:
 | 32 | `digest` | `byte[32]` | Network-separated SHA-256 key digest $\underline{\mathsf{D}}$. |
 | 4 | `rank_index` | `u32` (LE) | Canonical zero-based registry rank of $\underline{\mathsf{ek}}$. |
 
-Short PQ receivers MUST be carried under a dedicated ZIP 316 Unified Address
-receiver typecode (TBD; see [Open Issues]) as the normative target encoding so
-legacy wallets fail closed rather than downgrading to ECDH-only encryption.
-Standalone Bech32m encodings (`upq`, `utestpq`, `uregtestpq`) are temporary
-prototype and regtest encodings only and MUST NOT be used as the final mainnet
-address format. When rendered as a static QR code, wallets MUST encode the
-exact UTF-8 textual address string (such as the uppercase Bech32m Unified
-Address matching clipboard export, `164` characters) rather than raw 79-byte
-binary octets, ensuring stock mobile cameras and QR alphanumeric mode decode it
-reliably.
+Short PQ receivers MUST be carried under a registered ZIP 316 Unified Address
+receiver typecode (TBD; provisional `0x05` / `PQHybridIronwood` is currently
+unassigned in ZIP 316 and is NOT assigned unilaterally here—see [Open Issues])
+as the normative target encoding so legacy wallets fail closed rather than
+downgrading to ECDH-only encryption. Standalone Bech32m encodings (`upq`,
+`utestpq`, `uregtestpq`) are temporary prototype and regtest encodings only and
+MUST NOT be used as the final mainnet address format. When rendered as a static
+QR code, wallets MUST encode the exact UTF-8 textual address string (such as
+the uppercase Bech32m Unified Address matching clipboard export, `164`
+characters) rather than raw 79-byte binary octets, ensuring stock mobile
+cameras and QR alphanumeric mode decode it reliably.
 
-External Ironwood receivers $(\underline{\mathsf{d}}, \underline{\mathsf{pk_d}})$
-carried inside a short PQ receiver MUST be derived from the wallet's isolated
-hybrid ZIP 32 key subtree (matching [^hybrid-mlkem1024]) rather than from a
-separate classical-only Orchard account, so that incoming viewing keys stay
-scoped to hybrid note encryption.
+External Ironwood receivers $(\underline{\mathsf{d}}_{0, j}, \underline{\mathsf{pk\_d}}_{0, j})$
+and $\underline{\mathsf{ek}}_{0, j}$ carried in a short PQ receiver MUST be
+derived at the same external diversifier index $j$ from the account's Ironwood
+FVK (or hybrid UIVK) per [^hybrid-mlkem1024], and wallets MUST record issued
+hybrid diversifier indices (or enforce an account-level hybrid-only policy) so
+classical ECDH-only downgrades to hybrid receivers are refused. During offline
+restoration, wallets scan ahead the normative `10` consecutive unused external
+diversifier indices (matching ZIP 333's external window $W_{\text{external}} = 10$
+[^zip-0333]).
 
 A wallet MUST NOT present a short PQ receiver containing `rank_index` until its
 registration transaction has reached sufficient confirmations on the canonical
@@ -380,18 +417,20 @@ encapsulation fails.
 Key registrations are carried in non-coinbase NU9 Ironwood opaque-payload
 bundles [^opaque-payloads] (`bundleType = 4`, regtest placeholder
 `bundleVariant = 2`, branch ID `0x3d9f4c21`), where every action carries a
-fixed `1,600`-byte entry in `vOpaquePayloads` with no bundle-level length
-prefix. Each registration action encodes one key:
+fixed `1,690`-byte entry in `vOpaquePayloads` with no bundle-level length
+prefix (reconciled to Kemeleon § 5.1 `1,658`-byte ciphertexts plus `32`-byte
+mandatory discovery tags in [^hybrid-mlkem1024]). Each registration action
+encodes one key:
 
 | Bytes | Field | Value / Type | Description |
 |------:|-------|--------------|-------------|
 | 4 | `magic` | `0x5A 0x4B 0x52 0x31` | ASCII `"ZKR1"`. |
-| 1,568 | `ek` | `byte[1568]` | ML-KEM-1024 encapsulation key. |
-| 28 | `padding` | `0x00^28` | Mandatory zero trailer. |
+| 1,568 | `ek` | `byte[1568]` | Standard FIPS 203 ML-KEM-1024 encapsulation key. |
+| 118 | `padding` | `0x00^118` | Mandatory zero trailer (`1,690 - 4 - 1,568`). |
 
-The strict 28-byte trailing zero check separates `ZKR1` registrations from
-uniform `1,600`-byte payment discovery payloads (`kem_ct(1,568) || tag(32)`)
-with a $2^{-256}$ random collision probability (combined with the 4-byte
+The strict 118-byte trailing zero check separates `ZKR1` registrations from
+uniform `1,690`-byte payment discovery payloads (`encoded_ct(1,658) || tag(32)`)
+with a $2^{-976}$ random collision probability (combined with the 4-byte
 `"ZKR1"` magic). A batch registration transaction carries $1 \le k \le 8$ `ZKR1`
 actions in a single dedicated bundle. Wallets SHOULD sort keys in ascending
 lexicographical order of $\underline{\mathsf{D}}$ to avoid leaking submission
@@ -401,10 +440,10 @@ Publishers scan every non-coinbase Ironwood Variant 2 bundle starting at
 `activation_height` in canonical `(height, tx_index, action_index)` order
 (skipping coinbase transactions cleanly without stalling block ingestion even
 if consensus accepts an ordinary Variant 2 coinbase) and apply the following
-deterministic rules to each `1,600`-byte entry `vOpaquePayloads[i]`:
+deterministic rules to each `1,690`-byte entry `vOpaquePayloads[i]`:
 
 1. If `vOpaquePayloads[i]` does not begin with `"ZKR1"`, ignore it silently.
-2. If its first 4 bytes equal `"ZKR1"` and trailing bytes `1572..1600` are not
+2. If its first 4 bytes equal `"ZKR1"` and trailing bytes `1572..1690` are not
    all `0x00`, skip it and continue processing the block (and do NOT index it as
    a discovery payload).
 3. Validate `ek = vOpaquePayloads[i][4..1572]` under FIPS 203 § 7.2 [^fips-203]:
@@ -666,13 +705,15 @@ classical ECDH-only encryption.
 
 ## Companion Payment Discovery PIR (`/discovery/v1`)
 
-Optional recipient-side discovery of ML-KEM-1024 ciphertexts over fixed
-`1,600`-byte payloads (`kem_ct(1,568) || tag(32)`), deterministic ML-KEM-1024
-keypair derivation from seed, adaptive count-or-day spans (`2,048` indexed
-actions or `3,456` blocks), `4k8` bucket-row segment tables, trusted map
-freshness verification, canonical `ironwood-hybrid-mlkem1024-v1` KDF, Enhance
-PIR handoff, and offline/archival seed restoration are specified normatively in
-the companion Payment Discovery PIR ZIP [^payment-discovery].
+Optional recipient-side discovery of Kemeleon § 5.1 encoded ML-KEM-1024
+ciphertexts over fixed `1,690`-byte payloads (`encoded_ct(1,658) || tag(32)`),
+FVK-rooted per-diversifier ML-KEM-1024 keypair derivation and UIVK support,
+adaptive count-or-day spans (`2,048` indexed actions or `3,456` blocks), `4k8`
+bucket-row segment tables (`1,858`-byte `DiscoveryEntry`, 4 slots/row), trusted
+map freshness verification, canonical `ironwood-hybrid-mlkem1024-v1` KDF,
+Enhance PIR handoff, and offline/archival seed restoration (`10`-address gap
+window) are specified normatively in the companion Payment Discovery PIR ZIP
+[^payment-discovery].
 
 PKI Registry PIR hosts MAY co-locate `/discovery/v1` endpoints alongside
 `/registry/v1`, sharing the same native P8 `reinspiring` engine and static
@@ -681,6 +722,29 @@ discovery entries strictly isolated.
 
 
 # Rationale
+
+## FVK-rooted per-diversifier keys and raw FIPS 203 `ek`
+
+Deriving per-diversifier ML-KEM-1024 keys from the account's standard Ironwood
+FVK (`raw_fvk`) instead of a separate `sk_hybrid` subtree keeps watch-only
+wallets, auditors, and hardware-wallet companion apps working with existing
+UFVKs while supporting incoming-only viewing through the 96-byte hybrid
+Ironwood UIVK item (`dk_ext || ivk_ext || kem_ivk_root_0`). Because each
+external diversifier index $j$ produces an independent `ek_{0,j}`, wallets can
+register independent short PQ receivers without cross-address linkability. The
+trade-off is that ECDH-only downgrade refusal relies on tracking hybrid
+diversifier indices (or account-level policy) rather than a separate spending
+tree, and compromising `raw_fvk` compromises ML-KEM decryption (though breaking
+Pallas discrete logarithms on public addresses yields only `ivk`, not
+`raw_fvk` or `kem_ivk_root_scope`).
+
+Registration actions and PIR table entries retain raw 1,568-byte FIPS 203 `ek`
+rather than applying `Kemeleon.EncodeEkR` (`1,530` bytes, `~0.62` keygen
+success probability in § 5.1 of [^kemeleon-02]): `ZKR1` registrations are
+explicitly prefixed and public (never obfuscated as uniform bytes), keeping
+raw `ek` avoids keygen rejection retries and 1,500-byte big-integer decoding
+on address parsing, and `1,530`-byte `ek` (`1,566`-byte `DataEntry`) would
+still pack at most 5 entries per 8,192-byte row (`6 * 1,566 = 9,396 > 8,192`).
 
 ## Direct rank addressing instead of a PIR directory
 
@@ -739,8 +803,9 @@ the need for `recovery_epoch` counters or `HTTP 410` invalidation flows.
 Each prepared `32 MiB` native P8 `reinspiring` table occupies approximately
 `160.17 MiB` of resident server memory (`~8.01 KiB` per registered key across
 `20,480` keys, a `5.23x` amplification over the 1,568-byte key). Under the
-fixed `1,600`-byte ZIP 317 fee policy in [^opaque-payloads] (flat `5` logical
-actions per Action: $1 + \lceil 1600 / 500 \rceil = 5$), the fee depends on
+fixed `1,690`-byte ZIP 317 fee policy coordinated with [^opaque-payloads]
+(flat `5` logical actions per Action: $1 + \lceil 1690 / 500 \rceil = 5$,
+unchanged from both `1,600` bytes and `1,952` bytes), the fee depends on
 the active marginal fee per logical action (`1,000 zat/LA` under ZIP 2009
 [^zip-2009], vs. `5,000 zat/LA` under currently active ZIP 317 prior to
 ZIP 2009 activation):
@@ -788,9 +853,15 @@ bound remains an open operational question (see [Open Issues]).
   validation, a new PKI registry publisher syncing from activation MUST sync
   from an unpruned archival node or verify downloaded `"final"` table snapshots
   against canonical `rows_sha256` and `running_hash` commitments.
+* **FVK viewing-key boundary.** Because per-diversifier ML-KEM-1024 keys are
+  derived from `raw_fvk`, disclosure of `raw_fvk` grants both classical and
+  ML-KEM decryption for the account; incoming-only delegates SHOULD receive the
+  96-byte hybrid Ironwood UIVK item (`dk_ext || ivk_ext || kem_ivk_root_0`)
+  rather than `raw_fvk`.
 * **Downstream KEM anonymity.** Because $\underline{\mathsf{ek}}$ is public
   on-chain, the companion hybrid note-encryption scheme MUST ensure ciphertext
-  key-privacy so that an observer holding every registered
+  key-privacy and uniformity (via Kemeleon § 5.1 [^kemeleon-02] in
+  [^hybrid-mlkem1024]) so that an observer holding every registered
   $\underline{\mathsf{ek}}$ cannot test whether a ciphertext was encapsulated
   to a particular key.
 
@@ -813,10 +884,11 @@ receiver typecode is assigned.
 
 The PKI Registry (`/registry/v1`), Payment Discovery PIR (`/discovery/v1`,
 `ironwood-discovery-pir/v1`), NU9 `BLAKE2b-256` opaque payload commitments
-(`ZTxIdIrnPaylLeaf` / `ZTxIdIrnPaylList`, fixed `1,600` bytes without length
-prefix), native P8 `reinspiring` HTTP hosts/clients, and
-`ironwood-shared/store` publication store are implemented as Draft PRs in
-`valargroup/wallet-pir`:
+(`ZTxIdIrnPaylLeaf` / `ZTxIdIrnPaylList`, without length prefix), native P8
+`reinspiring` HTTP hosts/clients, and `ironwood-shared/store` publication store
+are implemented as Draft PRs in `valargroup/wallet-pir` (currently targeting
+the earlier `1,600`-byte layout; pending update to `1,690` bytes and `0x00^118`
+`ZKR1` trailers):
 
 * <https://github.com/valargroup/wallet-pir/pull/497> (`zakura-server-chain` NU9 decoding)
 * <https://github.com/valargroup/wallet-pir/pull/498> (`ironwood-shared` protocol and `store`)
@@ -828,24 +900,26 @@ prefix), native P8 `reinspiring` HTTP hosts/clients, and
 
 The reference implementation includes deterministic test coverage for:
 
-* Fixed `1,600`-byte opaque-payload digest vectors (`ZTxIdIrnPaylLeaf` /
-  `ZTxIdIrnPaylList` without length prefix) aligned with `common#1005` and
-  [^opaque-payloads], plus single-payload authentication via sibling individual
-  payload hashes.
+* Fixed `1,690`-byte opaque-payload digest vectors (`ZTxIdIrnPaylLeaf` /
+  `ZTxIdIrnPaylList` without length prefix; **TODO:** regenerate `1,690`-byte
+  vectors in `ironwood-shared` from the earlier `1,600`-byte fixtures), plus
+  single-payload authentication via sibling individual payload hashes.
 * FIPS 203 § 7.2 modulus boundary checks across all 1,024 coefficients
-  ($c = 3328$ accepted, $c = 3329$ rejected) and `ZKR1` (`0x00^28` trailer) /
+  ($c = 3328$ accepted, $c = 3329$ rejected) and `ZKR1` (`0x00^118` trailer) /
   prefix-free payment discovery action codecs.
 * Direct-addressed slot bijection across row (`4 -> 5`) and table
   (`20,479 -> 20,480`) boundaries, strict `0x00` negative-space padding,
   depth-1,000 reorg truncation/replay, and live native P8 HTTP round-trips.
 
-Frozen cross-implementation hex vectors (generated from `ironwood-shared`
-with `genesis_hash = 0x10^32`, `ek` constructed by `make_valid_ek(1)` where
-12-bit coefficient pairs use `c0 = (i * 7 + 13) mod 3329`,
-`c1 = (i * 11 + 18) mod 3329` for pair `i in 0..512` and `rho = 0x04^32`,
-`table_index = 0`, `entries_count = 1`, `state = "open"`,
-`rows_sha256 = 0x20^32`, `public_sha256 = 0x30^32`, `network = "mainnet"`,
-`activation_height = 100`, `anchor_height = 104`, `anchor_hash = 0x40^32`,
+Frozen cross-implementation hex vectors below depend only on the 1,568-byte
+FIPS 203 `ek` and 1,604-byte `DataEntry` (unchanged under `1,690`-byte opaque
+payloads; generated from `ironwood-shared` with `genesis_hash = 0x10^32`, `ek`
+constructed by `make_valid_ek(1)` where 12-bit coefficient pairs use
+`c0 = (i * 7 + 13) mod 3329`, `c1 = (i * 11 + 18) mod 3329` for pair
+`i in 0..512` and `rho = 0x04^32`, `table_index = 0`, `entries_count = 1`,
+`state = "open"`, `rows_sha256 = 0x20^32`, `public_sha256 = 0x30^32`,
+`network = "mainnet"`, `activation_height = 100`, `anchor_height = 104`,
+`anchor_hash = 0x40^32`,
 `running_hash = SHA-256("zcash/ironwood/registry/v1/hash\0" || 0x00^32 || digest)`):
 
 | Field | Hex value |
@@ -868,9 +942,19 @@ with `genesis_hash = 0x10^32`, `ek` constructed by `make_valid_ek(1)` where
   `ZKR1` registrations remain in prunable `vOpaquePayloads` (relying on
   archival nodes and verified `"final"` table snapshots) or require a
   non-prunable on-chain facility.
-* **ZIP 316 Unified Address receiver typecode.** Assign a formal ZIP 316
-  [^zip-0316] receiver typecode for the 79-byte short PQ receiver and define
-  its interaction with legacy Ironwood receivers in the same Unified Address.
+* **ZIP 316 Unified Address receiver typecode (provisional `0x05` / `PQHybridIronwood`).**
+  ZIP 316 [^zip-0316] currently assigns receiver typecodes `0x00` through
+  `0x04`; provisional typecode `0x05` (`PQHybridIronwood`) is **unassigned**
+  and MUST NOT be assigned unilaterally by this draft. Coordinate formal
+  ZIP 316 registration for the 79-byte short PQ receiver (and full-key hybrid
+  receiver / 96-byte hybrid UIVK item in [^hybrid-mlkem1024]), including rules
+  preventing co-inclusion with legacy ECDH-only Ironwood receivers in the same
+  Unified Address.
+* **Parent consensus payload length alignment (`1,690` bytes).** Coordinate
+  updating Opaque Action Payloads for Ironwood [^opaque-payloads]
+  (`zcash/zips#1605`) to `1,690` bytes (`90` bytes above `1,600` B; `262` bytes
+  below `1,952` B) to match Kemeleon § 5.1 [^kemeleon-02] plus the mandatory
+  `32`-byte discovery tag.
 * **PIR profile agility.** Specify how a future PIR profile or registration
   version (`ZKR2`) activates at an explicit block height without invalidating
   existing `"final"` v1 tables.
@@ -888,7 +972,13 @@ with `genesis_hash = 0x10^32`, `ek` constructed by `make_valid_ek(1)` where
 
 [^protocol-orchard-addr]: [Zcash Protocol Specification. Section 5.6.4.2: Orchard Raw Payment Addresses](protocol/protocol.pdf#orchardpaymentaddrencoding)
 
+[^protocol-orchard-fvk]: [Zcash Protocol Specification. Section 5.6.4.4: Orchard Full Viewing Keys](protocol/protocol.pdf#orchardfvkencoding)
+
 [^fips-203]: [NIST FIPS 203: Module-Lattice-Based Key-Encapsulation Mechanism Standard. August 2024.](https://doi.org/10.6028/NIST.FIPS.203)
+
+[^kemeleon-02]: [Felix Günther, Douglas Stebila, and Shannon Veitch. "Kemeleon Encodings", draft-irtf-cfrg-kemeleon-02. July 2026.](https://www.ietf.org/archive/id/draft-irtf-cfrg-kemeleon-02.html)
+
+[^zip-0032]: [ZIP 32: Shielded Hierarchical Deterministic Wallets](zip-0032.rst)
 
 [^zip-0200]: [ZIP 200: Network Upgrade Mechanism](zip-0200.rst)
 
@@ -899,6 +989,8 @@ with `genesis_hash = 0x10^32`, `ek` constructed by `make_valid_ek(1)` where
 [^zip-0248]: [ZIP 248: Extensible Transaction Format](zip-0248.rst)
 
 [^zip-0316]: [ZIP 316: Unified Addresses and Unified Viewing Keys](zip-0316.rst)
+
+[^zip-0333]: [ZIP 333: Account-Level Receiver Discovery](zip-0333.md)
 
 [^zip-2005]: [ZIP 2005: Ironwood Quantum Recoverability](zip-2005.md)
 
