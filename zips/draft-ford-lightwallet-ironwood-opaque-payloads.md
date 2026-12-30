@@ -1,5 +1,5 @@
     ZIP: Unassigned
-    Title: Light Client Protocol Extensions for Ironwood Opaque Action Payloads and Recovery Witnesses
+    Title: Light Client Protocol Extensions for Ironwood Opaque Output Payloads and Recovery Witnesses
     Owners: Ryan Quinn Ford <ryan@zcashlabs.com>
     Status: Draft
     Category: Standards / Ecosystem
@@ -21,8 +21,8 @@ The term "light client" is to be interpreted as described in ZIP 307
 are to be interpreted as described in ZIP 248 [^zip-0248]. The term "Ironwood
 pool" is to be interpreted as described in ZIP 229 [^zip-0229]. The terms
 "opaque payload", "opaque payload bytes", and "Ironwood opaque-payload bundle"
-are to be interpreted as described in Opaque Action Payloads for Ironwood
-[^opaque-payloads].
+are to be interpreted as described in Opaque Output Payloads for Ironwood
+[^opaque-payloads] (v7 Ironwood variant 1 `(4, 1)` `IronwoodJoinSplit`, Hinoki).
 
 This document defines the following terms:
 
@@ -32,9 +32,11 @@ Light wallet server
     [^lightwallet-protocol], serving compact blocks, raw transactions, and optionally `ztreamer.recovery.Recovery`.
 
 Opaque payload entry
-:   One fixed 1,690-byte entry `vOpaquePayloads[i]` corresponding to action
-    `i` of an Ironwood opaque-payload bundle [^opaque-payloads] (`1,658`-byte
-    Kemeleon § 5.1 ciphertext plus `32`-byte discovery tag [^hybrid-mlkem1024]).
+:   One fixed 1,690-byte entry `vOpaquePayloads[i]` corresponding to encrypted
+    output `i` (in JoinSplit order, then output order within each JoinSplit;
+    unpaired spends carry no payload) of a v7 Ironwood variant 1 `(4, 1)`
+    `IronwoodJoinSplit` bundle [^opaque-payloads] (`1,658`-byte compact Kemeleon
+    § 5.1 ciphertext plus `32`-byte discovery tag [^hybrid-mlkem1024]).
 
 Recovery tree
 :   Rehashed Merkle tree over a shielded pool's notes `(cmx, nullifier, position)`
@@ -47,8 +49,9 @@ Recovery witness
 # Abstract
 
 This ZIP specifies additive extensions to `lightwallet-protocol`
-[^lightwallet-protocol] for the fixed 1,690-byte Ironwood opaque action
-payloads defined in Opaque Action Payloads for Ironwood [^opaque-payloads]. It
+[^lightwallet-protocol] for the fixed 1,690-byte Ironwood opaque output
+payloads defined in Opaque Output Payloads for Ironwood [^opaque-payloads]
+(v7 Ironwood variant 1 `(4, 1)` `IronwoodJoinSplit`, Hinoki). It
 builds on Light Client Protocol Extensions for Post-Quantum Transparent Outputs
 [^lwp-pq-transparent], assigning field numbers relative to
 `lightwallet-protocol` v0.7.0 and `zcashlabs/lightwallet-protocol` PR #4 [^lwp-pr-4].
@@ -57,15 +60,16 @@ The specification adds `CompactBlock.ironwoodOpaquePayloadsIncluded` (field
 `9`), `CompactTx.ironwoodOpaquePayloads` (field `14`),
 `CompactTx.ironwoodBundleVariant` (field `15`),
 `PoolType.IRONWOOD_OPAQUE_PAYLOADS` (value `6`), and
-`LightdInfo.ironwoodOpaquePayloadSupport` (field `22`). Existing clients keep
+`LightdInfo.ironwoodJoinSplitPayloadSupport` (field `22`). Existing clients keep
 the empty-filter pool default and see no `ironwoodOpaquePayloads` in default
 `GetBlockRange` or unary `GetBlock` responses, while `ironwoodBundleVariant` is
-populated as an additive field when supported. Clients that scan opaque-payload
-bundles verify `ironwoodOpaquePayloadSupport` and opt into
+populated as an additive field when supported. Clients that scan variant 1
+JoinSplit bundles verify `ironwoodJoinSplitPayloadSupport` and opt into
 `PoolType.IRONWOOD_OPAQUE_PAYLOADS` on `GetBlockRange` and `GetMempoolTx`,
-receiving one 1,690-byte entry per action aligned 1:1 with
-`CompactTx.ironwoodActions`, together with explicit per-block inclusion and
-per-transaction variant markers.
+receiving one 1,690-byte entry per encrypted output in JoinSplit-then-output
+order aligned 1:1 with `CompactTx.ironwoodActions` (unpaired spends emit no
+payload), together with explicit per-block inclusion and per-transaction variant
+markers.
 
 It also specifies recovery-witness support via the separate
 `ztreamer.recovery.Recovery` gRPC service (`GetRecoveryTreeState`,
@@ -75,18 +79,20 @@ private, root-verified retrieval of 256-note Ironwood witness groups.
 
 # Motivation
 
-Opaque Action Payloads for Ironwood [^opaque-payloads] attaches a fixed
-1,690-byte opaque entry to every action of an Ironwood opaque-payload bundle so
+Opaque Output Payloads for Ironwood [^opaque-payloads] attaches a fixed
+1,690-byte opaque entry to every encrypted output of a v7 Ironwood variant 1
+`(4, 1)` `IronwoodJoinSplit` bundle so
 wallet standards such as Hybrid ML-KEM-1024 Note Encryption for Ironwood
 [^hybrid-mlkem1024] can carry post-quantum key-encapsulation data outside the
-zero-knowledge circuit. A compact Ironwood action carries only 148 bytes of raw
+zero-knowledge circuit. A compact Ironwood output entry in `ironwoodActions`
+carries only 148 bytes of raw
 field contents (`nullifier`, `cmx`, `ephemeralKey`, and the first 52 bytes of
 `encCiphertext`), or 159 bytes after protobuf field encoding. Because it has no
-field for the action's 1,690-byte opaque payload, a light client cannot run
+field for the output's 1,690-byte opaque payload, a light client cannot run
 compact trial decryption without fetching full transactions.
 
-Attaching 1,690 bytes to every action increases raw compact action contents by
-roughly 12.4×, from 148 bytes to 1,838 bytes per action (or from 159 bytes to
+Attaching 1,690 bytes to every encrypted output increases raw compact contents by
+roughly 12.4×, from 148 bytes to 1,838 bytes per output (or from 159 bytes to
 1,852 bytes on the protobuf wire before transaction-level metadata). Including
 opaque payloads unconditionally in default `GetBlockRange` responses or in unary
 `GetBlock` responses would impose that bandwidth cost on clients that do not
@@ -159,8 +165,10 @@ reject unsupported `IRONWOOD_OPAQUE_PAYLOADS` requests rather than silently
 omitting payloads.
 
 Every served opaque-payload entry must be exactly 1,690 bytes and align 1:1
-with `CompactTx.ironwoodActions` for the same transaction, provisionally
-pending Hinoki `IronwoodJoinSplit` compact formatting. Both compact scanning
+with `CompactTx.ironwoodActions` in JoinSplit-then-output order for v7 Ironwood
+variant 1 `(4, 1)` `IronwoodJoinSplit` bundles (with nullifier pairing
+restarting at 0 per JoinSplit and unpaired spends emitting no outputs or
+payloads). Both compact scanning
 and mempool streaming must work over existing `CompactTxStreamer` RPC methods,
 allowing clients to verify range completeness and confirm candidate matches
 against the full v7 transaction.
@@ -192,26 +200,28 @@ This specification defines additive extensions to `compact_formats.proto` and
 `service.proto` (package `cash.z.wallet.sdk.rpc`) in `lightwallet-protocol`
 [^lightwallet-protocol]. Field numbers are assigned relative to
 `lightwallet-protocol` v0.7.0 and Light Client Protocol Extensions for
-Post-Quantum Transparent Outputs [^lwp-pq-transparent], and `zcashlabs/lightwallet-protocol` PR #4 [^lwp-pr-4] (which reserves `CompactTx.orchardSpendNullifiers = 12`, `ironwoodSpendNullifiers = 13`, and `LightdInfo.pqShieldedSupport = 21`, so this ZIP assigns `14`/`15` and `22`; PR #3 [^lwp-pr-3] must be renumbered accordingly). Servers supporting
+Post-Quantum Transparent Outputs [^lwp-pq-transparent], and `zcashlabs/lightwallet-protocol` PR #4 [^lwp-pr-4] (which assigns `CompactTx.orchardSpendNullifiers = 12`, `ironwoodSpendNullifiers = 13`, and `LightdInfo.pqShieldedSupport = 21`, so this ZIP and PR #3 [^lwp-pr-3] assign `14`/`15` and `22`). Servers supporting
 these extensions target ZIP 248 [^zip-0248] v7 transactions with
-`nVersionGroupId = 0x8787A320` and the fixed `1,690`-byte Ironwood opaque-payload
-layout (`1,658`-byte Kemeleon § 5.1 ciphertext plus `32`-byte discovery tag [^hybrid-mlkem1024], coordinated with [^opaque-payloads]). The 1:1 alignment with
-`CompactTx.ironwoodActions` specified below is provisional pending Hinoki
-`IronwoodJoinSplit` compact formatting (see [^opaque-payloads] and
-[Open questions]).
+`nVersionGroupId = 0x8787A320` and Hinoki Ironwood variant 1 `(4, 1)`
+`IronwoodJoinSplit` bundles carrying fixed `1,690`-byte opaque output payloads
+(`1,658`-byte compact Kemeleon § 5.1 ciphertext plus `32`-byte discovery tag [^hybrid-mlkem1024], matching [^opaque-payloads]). Unpaired spends (such as
+inputs `2..9` of a `10×2` `KeySwitch10x2` JoinSplit) emit no outputs or opaque
+payloads and are carried in `CompactTx.ironwoodSpendNullifiers` per [^lwp-pr-4].
+Legacy variant 0 `(4, 0)` bundles carry no opaque payloads, and the retired
+pre-Hinoki variant 2 `(4, 2)` placeholder is not used.
 
-A server MUST derive `ironwoodOpaquePayloadSupport = true` from verified
+A server MUST derive `ironwoodJoinSplitPayloadSupport = true` from verified
 complete opaque-payload coverage across every served height where Ironwood
-opaque-payload bundles can occur, using either an indexed payload store (for
+variant 1 JoinSplit bundles can occur, using either an indexed payload store (for
 example, a persisted coverage watermark that advances only when blocks are
 indexed with payloads and never advances for snapshot imports or embedded modes
 that omit payload rows) or on-demand extraction from the full block with the
 same hash. Missing cache data is never evidence that a block or transaction has
 no opaque payloads. If any served height lacks payload coverage, the server MUST
-keep `ironwoodOpaquePayloadSupport = false` and reject
+keep `ironwoodJoinSplitPayloadSupport = false` and reject
 `IRONWOOD_OPAQUE_PAYLOADS` requests rather than returning empty payload lists.
 If payload data is unavailable or on-demand extraction fails while streaming a
-served height or a Variant 2 transaction, the server MUST fail the RPC closed
+served height or a Variant 1 transaction, the server MUST fail the RPC closed
 instead of emitting an empty list.
 
 On chain reorganizations, a server MUST roll back stored opaque-payload entries
@@ -220,10 +230,9 @@ a height above the server's best-chain tip or verified opaque-payload coverage,
 or if a chain reorganization invalidates a block mid-stream, the server MUST
 fail the stream with a non-`OK` status (even after sending blocks or on a range
 with no matching transactions) and MUST NOT clamp or silently shorten the
-requested range. For consensus-valid ordinary Variant 2 coinbase transactions
-(which inherit Variant 0 coinbase rules in [^opaque-payloads]), the server MUST
-index and serve their opaque payloads like any other Variant 2 transaction
-rather than failing block ingestion.
+requested range. Under Hinoki `(4, 1)` rules, coinbase transactions cannot carry
+an `IronwoodJoinSplit` bundle (coinbase transactions with Ironwood outputs
+remain Variant 0 with no opaque payloads).
 
 ## Capability discovery
 
@@ -232,21 +241,21 @@ rather than failing block ingestion.
 ```protobuf
 message LightdInfo {
     // Existing fields 1..20 unchanged; field 21 is pqShieldedSupport (PR #4).
-    bool ironwoodOpaquePayloadSupport = 22;
+    bool ironwoodJoinSplitPayloadSupport = 22;
 }
 ```
 
-A server MUST set `ironwoodOpaquePayloadSupport` (field `22`) to `true` if and
+A server MUST set `ironwoodJoinSplitPayloadSupport` (field `22`) to `true` if and
 only if `GetBlockRange` and `GetMempoolTx` have verified complete coverage and
 serve `CompactTx.ironwoodOpaquePayloads` and
-`CompactBlock.ironwoodOpaquePayloadsIncluded` for all v7 Ironwood
-opaque-payload transactions in the served chain and mempool. The
+`CompactBlock.ironwoodOpaquePayloadsIncluded` for all v7 Ironwood variant 1
+`(4, 1)` `IronwoodJoinSplit` transactions in the served chain and mempool. The
 `lightwalletProtocolVersion` field (field `18`) SHOULD report the version of
 `lightwallet-protocol` served by the instance.
 
 Before sending `PoolType.IRONWOOD_OPAQUE_PAYLOADS`, or trusting an empty
 `ironwoodOpaquePayloads` list as covering a block range, a client MUST call
-`GetLightdInfo`, verify that `ironwoodOpaquePayloadSupport` is `true`, and
+`GetLightdInfo`, verify that `ironwoodJoinSplitPayloadSupport` is `true`, and
 confirm that `LightdInfo.chainName` matches its expected network (and when
 `chainName` is `"test"`, confirm the genesis block hash via block 1's
 `prevHash`, as in [^lwp-pq-transparent]). Clients tracking NU9 Orchard or Ironwood spends MUST also verify `LightdInfo.pqShieldedSupport` (field `21`) per [^lwp-pr-4].
@@ -284,24 +293,29 @@ message CompactTx {
 }
 ```
 
-For a v7 transaction carrying an Ironwood opaque-payload bundle
-[^opaque-payloads], when `PoolType.IRONWOOD_OPAQUE_PAYLOADS` is selected and
-`ironwoodOpaquePayloadSupport` is `true`, `ironwoodOpaquePayloads` (field `14`)
-MUST contain one entry per action of the bundle in action order, aligned 1:1
-with `CompactTx.ironwoodActions`. Each entry MUST be exactly `1,690` bytes, and
-opaque-payload bundles MUST contain at least one action [^opaque-payloads].
-Consensus-valid ordinary Variant 2 coinbase transactions (which inherit Variant
-0 coinbase rules in [^opaque-payloads]) are indexed and served like any other
-Variant 2 transaction. For a transaction whose Ironwood bundle is not an
-opaque-payload bundle (such as Variant 0), for a transaction with no Ironwood
-bundle, or when `PoolType.IRONWOOD_OPAQUE_PAYLOADS` is not requested,
+For a v7 transaction carrying an Ironwood variant 1 `(4, 1)` `IronwoodJoinSplit`
+bundle [^opaque-payloads], `CompactTx.ironwoodActions` (field `9`) contains one
+entry per encrypted output in JoinSplit order, then output order within each
+JoinSplit, where `nullifier` is the input nullifier at the same index within
+that JoinSplit (pairing restarts at `0` at each JoinSplit boundary; unpaired
+spends such as `KeySwitch10x2` inputs `2..9` emit no `ironwoodActions` entry or
+payload and appear in `CompactTx.ironwoodSpendNullifiers` per [^lwp-pr-4]).
+When `PoolType.IRONWOOD_OPAQUE_PAYLOADS` is selected and
+`ironwoodJoinSplitPayloadSupport` is `true`, `ironwoodOpaquePayloads` (field `14`)
+MUST contain one entry per encrypted output of the bundle in `ironwoodActions`
+order (even when `ironwoodActions` is filtered out). Each entry MUST be exactly
+`1,690` bytes, and every variant 1 bundle MUST contain at least one JoinSplit
+(and therefore at least two outputs) [^opaque-payloads]. For a transaction whose
+Ironwood bundle is not variant 1 (such as Variant 0), for a transaction with no
+Ironwood bundle, or when `PoolType.IRONWOOD_OPAQUE_PAYLOADS` is not requested,
 `ironwoodOpaquePayloads` MUST be empty.
 
-When `ironwoodOpaquePayloadSupport` is `true`, `ironwoodBundleVariant` (field
-`15`) MUST report the ZIP 248 bundle variant of the transaction's Ironwood
-bundle (`2` for Variant 2 opaque-payload bundles, and `0` for Variant 0, absent
-Ironwood bundles, or nullifier streams) on unary `GetBlock`, `GetBlockRange`
-(including empty-filter shielded requests), and `GetMempoolTx`.
+When `ironwoodJoinSplitPayloadSupport` is `true`, `ironwoodBundleVariant` (field
+`15`) MUST report `1` for Hinoki Variant 1 `(4, 1)` `IronwoodJoinSplit` bundles
+on unary `GetBlock` and on `GetBlockRange` or `GetMempoolTx` requests selecting
+`IRONWOOD` (including empty-filter default shielded requests) or
+`IRONWOOD_OPAQUE_PAYLOADS` or both, and `0` for Variant 0, absent Ironwood
+bundles, other selections, or nullifier streams.
 
 ## Pool selection and RPC behavior
 
@@ -323,32 +337,32 @@ enum PoolType {
 `IRONWOOD` MUST NOT select `ironwoodOpaquePayloads`, and
 `IRONWOOD_OPAQUE_PAYLOADS` MUST NOT select `ironwoodActions`. Unary `GetBlock`
 (both by height and, where supported, by hash) MUST NOT include
-`ironwoodOpaquePayloads` by default even when `ironwoodOpaquePayloadSupport`
+`ironwoodOpaquePayloads` by default even when `ironwoodJoinSplitPayloadSupport`
 is `true`. Callers that require opaque payloads use `GetBlockRange` with
 `poolTypes = [IRONWOOD, IRONWOOD_OPAQUE_PAYLOADS]`.
 
 For `GetBlockRange` and `GetMempoolTx`, an empty `poolTypes` list MUST return
 only shielded pools (`SAPLING`, `ORCHARD`, and `IRONWOOD`) and omit
 `ironwoodOpaquePayloads`. When `poolTypes` includes `IRONWOOD_OPAQUE_PAYLOADS`
-and `ironwoodOpaquePayloadSupport` is `true`, the server MUST populate
+and `ironwoodJoinSplitPayloadSupport` is `true`, the server MUST populate
 `ironwoodOpaquePayloads` and MUST retain transactions carrying Ironwood
-opaque-payload bundles even when `IRONWOOD` is omitted. When
-`ironwoodOpaquePayloadSupport` is `false`, the server MUST reject any
+variant 1 JoinSplit bundles even when `IRONWOOD` is omitted. When
+`ironwoodJoinSplitPayloadSupport` is `false`, the server MUST reject any
 `GetBlockRange` or `GetMempoolTx` request whose `poolTypes` includes
 `IRONWOOD_OPAQUE_PAYLOADS` with gRPC status `UNIMPLEMENTED`, even if no
-opaque-payload transactions occur in the requested range, and MUST NOT succeed
+variant 1 transactions occur in the requested range, and MUST NOT succeed
 with silently omitted payloads. Servers MUST reject `POOL_TYPE_INVALID` (`0`)
 and any unrecognized `PoolType` integer value with gRPC status
 `INVALID_ARGUMENT`. A request containing both an invalid or unknown `PoolType`
 and `IRONWOOD_OPAQUE_PAYLOADS` on a server with
-`ironwoodOpaquePayloadSupport = false` MUST be rejected with either
+`ironwoodJoinSplitPayloadSupport = false` MUST be rejected with either
 `INVALID_ARGUMENT` or `UNIMPLEMENTED` and MUST NOT return `OK`. On
 `GetMempoolTx`, servers MUST apply `exclude_txid_suffixes` before pool
 filtering and opaque-payload projection.
 
 `GetBlockRangeNullifiers` (deprecated) returns only shielded nullifiers.
 Servers MUST ignore `IRONWOOD_OPAQUE_PAYLOADS` alongside `TRANSPARENT` and
-`PQ_TRANSPARENT` even when `ironwoodOpaquePayloadSupport` is `false`, and then
+`PQ_TRANSPARENT` even when `ironwoodJoinSplitPayloadSupport` is `false`, and then
 apply the usual shielded-pool default if no pool types remain.
 
 For raw transaction and mempool RPCs, `GetTransaction` MUST return the complete
@@ -365,7 +379,7 @@ or discovery coverage.
 | --- | --- | --- | --- | --- |
 | Unary `GetBlock` | n/a | Omitted | `false` | Serves block (`variant = 0`) |
 | `GetBlockRange` (empty filter) | Not selected | Omitted | `false` | Serves shielded pools |
-| `GetBlockRange` / `GetMempoolTx` | Selected | 1,690 B/action | `true` (range) | `UNIMPLEMENTED` (or `INVALID_ARGUMENT` if another pool is invalid) |
+| `GetBlockRange` / `GetMempoolTx` | Selected | 1,690 B/output | `true` (range) | `UNIMPLEMENTED` (or `INVALID_ARGUMENT` if another pool is invalid) |
 | `GetBlockRangeNullifiers` | Ignored | Omitted | `false` | Ignored, returns `OK` |
 | `GetTransaction` / `SendTransaction` | n/a | Full raw v7 bytes | n/a | Standard node behavior |
 | `GetMempoolStream` | n/a | Full raw v7 (`height = 0`) | n/a | Standard node behavior |
@@ -375,8 +389,8 @@ or discovery coverage.
 ### Range scanning and validation
 
 Discovery coverage records which height range a wallet has scanned for
-opaque-payload bundles on a particular chain. Before starting a pass, the
-client MUST verify `LightdInfo.ironwoodOpaquePayloadSupport == true` and select
+variant 1 JoinSplit bundles on a particular chain. Before starting a pass, the
+client MUST verify `LightdInfo.ironwoodJoinSplitPayloadSupport == true` and select
 an end height $H$ and its intended block hash. Offline seed restoration of hybrid receivers follows the normative 10-address gap window (ZIP 333 $W_{\text{external}} = 10$ [^zip-0333], [^hybrid-mlkem1024], [^payment-discovery]).
 
 When fetching with `poolTypes = [IRONWOOD, IRONWOOD_OPAQUE_PAYLOADS]` (combined
@@ -392,7 +406,7 @@ MUST satisfy the mode-specific rules in the table below.
 | `ironwoodBundleVariant` | Combined `[IRONWOOD, IRONWOOD_OPAQUE_PAYLOADS]` | Payload-only `[IRONWOOD_OPAQUE_PAYLOADS]` |
 | --- | --- | --- |
 | `0` | `ironwoodOpaquePayloads` MUST be empty | Transaction MUST NOT appear |
-| `2` | `ironwoodActions` and `ironwoodOpaquePayloads` MUST be non-empty, equal length, every payload `1,690` bytes | `ironwoodActions` MUST be empty, `ironwoodOpaquePayloads` MUST be non-empty, every payload `1,690` bytes |
+| `1` | `ironwoodActions` and `ironwoodOpaquePayloads` MUST be non-empty, equal length, every payload `1,690` bytes | `ironwoodActions` MUST be empty, `ironwoodOpaquePayloads` MUST be non-empty, every payload `1,690` bytes |
 | Any other value | Reject response | Reject response |
 
 On any violation of these block or transaction rules, the client MUST reject
@@ -403,10 +417,10 @@ the response and MUST NOT credit notes or record coverage.
 A client that fetches compact actions and opaque payloads in two separate
 `GetBlockRange` passes MUST verify both passes against the same height range
 and identical per-block `(height, hash, prevHash)` chain view. The payload-only
-pass MUST match the exact Variant 2 subset of the action pass by unique
+pass MUST match the exact Variant 1 subset of the action pass by unique
 `(height, tx.index, tx.txid)`. Clients MUST reject duplicate keys in either
-pass, any missing or extra Variant 2 transaction, any Variant 0 transaction in
-the payload-only pass, or any action and payload count mismatch. Variant 0
+pass, any missing or extra Variant 1 transaction, any Variant 0 transaction in
+the payload-only pass, or any output and payload count mismatch. Variant 0
 transactions appear only in the action pass. On any mismatch, the client MUST
 reject the response and MUST NOT credit notes or record coverage.
 
@@ -437,10 +451,10 @@ transaction via `GetTransaction` and verify all of the following:
 2. Confirm that `RawTransaction.height` is canonically mined (`height != 0` and
    `height != 2^64 - 1`) and equals the scanned compact block height.
 3. Confirm that the full transaction's Ironwood bundle variant matches
-   `CompactTx.ironwoodBundleVariant`, that the candidate action index is in
-   bounds, that the full action's compact fields match the compact candidate,
-   and (for Variant 2) that `vOpaquePayloads[i]` equals the compact payload
-   entry.
+   `CompactTx.ironwoodBundleVariant`, that the candidate output index (in
+   JoinSplit-then-output order) is in bounds, that the full output's compact
+   fields and paired JoinSplit input nullifier match the compact candidate, and
+   (for Variant 1) that `vOpaquePayloads[i]` equals the compact payload entry.
 4. Derive coinbase status from the full transaction's ZIP 248 coinbase
    effecting bundle (never from `CompactTx.index == 0`), and verify the memo
    and full ChaCha20-Poly1305 authentication tag.
@@ -585,22 +599,22 @@ revision, whereas a default-false capability flag identifies what a running
 server actually indexes and serves. Because servers predating
 [^lwp-pq-transparent] ignore unknown `PoolType` values in proto3 and return an
 empty list with status `OK` (while servers conforming to [^lwp-pq-transparent]
-return `INVALID_ARGUMENT`), `ironwoodOpaquePayloadSupport` prevents a client
+return `INVALID_ARGUMENT`), `ironwoodJoinSplitPayloadSupport` prevents a client
 from mistaking an older or incomplete server's empty response for complete
 coverage. Assigning `CompactTx` `14`/`15` and `LightdInfo` `22` avoids
 colliding with [^lwp-pr-4] (`12`/`13`/`21`).
 
 ## Disjoint pool selector and unary `GetBlock`
 
-Adding `1,690` bytes per action raises raw compact Ironwood contents from 148
-bytes to 1,838 bytes per action (roughly 12.4×, or from 159 bytes to 1,852
+Adding `1,690` bytes per encrypted output raises raw compact Ironwood contents from 148
+bytes to 1,838 bytes per output (roughly 12.4×, or from 159 bytes to 1,852
 bytes on the protobuf wire before transaction-level metadata). Keeping
 `IRONWOOD_OPAQUE_PAYLOADS` disjoint from `IRONWOOD` leaves classical Ironwood
 compact sync bandwidth unchanged while letting opaque-payload wallets opt in
 explicitly.
 
-Unlike `pqVin` and `pqVout` in [^lwp-pq-transparent], every opaque-payload
-action carries `1,690` bytes. Existing callers of unary `GetBlock` include
+Unlike `pqVin` and `pqVout` in [^lwp-pq-transparent], every variant 1 JoinSplit
+output carries `1,690` bytes. Existing callers of unary `GetBlock` include
 tip-checking and header-oriented clients that do not scan opaque payloads, so
 omitting `ironwoodOpaquePayloads` from unary `GetBlock` by default avoids
 inflating those responses while still exposing the 2-byte
@@ -631,15 +645,16 @@ blocks, and rely on client Merkle verification against trusted roots.
 ## Fixture
 
 In a synthetic mixed-variant projection fixture, let `T` be a non-coinbase v7
-transaction mined at $H$ with `index = 1` and a 2-action Ironwood
-opaque-payload bundle carrying two deterministic `1,690`-byte payloads,
+transaction mined at $H$ with `index = 1` and a single `2×2` Variant 1 `(4, 1)`
+`IronwoodJoinSplit` payment bundle (2 encrypted outputs) carrying two deterministic
+`1,690`-byte payloads,
 `P0 = [0xaa]x1690` (1,690 bytes of `0xaa`) and `P1 = [0xbb]x1690` (1,690 bytes
 of `0xbb`), and let its synthetic txid be the 32 successive bytes `00` through
 `1f` in protocol order. Let `V` be a mined v7 transaction at $H + 1$ carrying a
 Variant 0 Ironwood bundle with no opaque payloads. This fixture tests
 projection behavior across both variants, independent of whether NU9 retires
 Variant 0 under [^opaque-payloads]. Unless noted otherwise,
-`ironwoodOpaquePayloadSupport` is enabled.
+`ironwoodJoinSplitPayloadSupport` is enabled.
 
 ## Wire encodings
 
@@ -660,13 +675,13 @@ as varint `0x9a 0x0d` (`26 + 13 * 128 = 1690`), so each entry of
 ```
 
 Field `15` on `CompactTx` (`ironwoodBundleVariant`, wire type `0` varint) has
-tag byte `(15 << 3) | 0 = 0x78`, so Variant `2` encodes on the wire as:
+tag byte `(15 << 3) | 0 = 0x78`, so Variant `1` encodes on the wire as:
 
 ```
-78 02
+78 01
 ```
 
-Field `22` on `LightdInfo` (`ironwoodOpaquePayloadSupport`, wire type `0`) has
+Field `22` on `LightdInfo` (`ironwoodJoinSplitPayloadSupport`, wire type `0`) has
 tag varint `(22 << 3) | 0 = 0xb0 0x01`, encoding `true` as `b001 01`.
 
 For fixture transaction `T` (`index = 1`, `txid = 00..1f`, `P0 = [0xaa]x1690`,
@@ -696,11 +711,11 @@ and mempool RPCs. The same pool-selection and error-precedence rules apply to
 
 | Request | Support flag | Expected response |
 | --- | --- | --- |
-| Unary `GetBlock` at $H$ | Enabled | `Included = false`, `T.ironwoodActions` (2), empty payloads, `T.variant = 2` |
+| Unary `GetBlock` at $H$ | Enabled | `Included = false`, `T.ironwoodActions` (2), empty payloads, `T.variant = 1` |
 | Unary `GetBlock` at $H$ | Disabled | `Included = false`, `T.ironwoodActions` (2), empty payloads, `T.variant = 0` |
 | `GetBlockRange` $[H, H + 1]$, empty or `[IRONWOOD]` | Enabled | `Included = false`, actions for `T` and `V`, empty payloads for both |
-| `GetBlockRange` $[H, H + 1]$, `[IRONWOOD, IRONWOOD_OPAQUE_PAYLOADS]` | Enabled | `Included = true` on both blocks; `T` has actions, `variant = 2`, `[P0, P1]`; `V` has actions, `variant = 0`, empty payloads |
-| `GetBlockRange` $[H, H + 1]$, `[IRONWOOD_OPAQUE_PAYLOADS]` | Enabled | `Included = true` on both blocks; `T` retained with empty actions, `variant = 2`, `[P0, P1]`; `V` omitted |
+| `GetBlockRange` $[H, H + 1]$, `[IRONWOOD, IRONWOOD_OPAQUE_PAYLOADS]` | Enabled | `Included = true` on both blocks; `T` has actions, `variant = 1`, `[P0, P1]`; `V` has actions, `variant = 0`, empty payloads |
+| `GetBlockRange` $[H, H + 1]$, `[IRONWOOD_OPAQUE_PAYLOADS]` | Enabled | `Included = true` on both blocks; `T` retained with empty actions, `variant = 1`, `[P0, P1]`; `V` omitted |
 | `GetBlockRange` or `GetMempoolTx` with `IRONWOOD_OPAQUE_PAYLOADS` | Disabled | `UNIMPLEMENTED`, both on $[H, H]$ and on an empty range |
 | Any request with `POOL_TYPE_INVALID` (`0`) or `99` (unless paired with unsupported `IRONWOOD_OPAQUE_PAYLOADS`) | Disabled or Enabled | `INVALID_ARGUMENT` |
 | Any request with `POOL_TYPE_INVALID` (`0`) or `99` alongside `IRONWOOD_OPAQUE_PAYLOADS` | Disabled | `INVALID_ARGUMENT` or `UNIMPLEMENTED` (never `OK`) |
@@ -712,7 +727,7 @@ For compact response validation, mutate one field of `T` or `V`: drop `P1` so
 `ironwoodOpaquePayloads` has length 1 while `ironwoodActions` has length 2,
 drop `T.ironwoodActions` in combined mode while keeping `[P0, P1]`, attach a
 `1,690`-byte payload to Variant 0 transaction `V`, clear `ironwoodOpaquePayloads`
-while leaving `ironwoodBundleVariant = 2` in a block with
+while leaving `ironwoodBundleVariant = 1` in a block with
 `ironwoodOpaquePayloadsIncluded = true`, clear `ironwoodOpaquePayloadsIncluded`
 on any block, or replace `P0` with `0`, `1,689`, or `1,691` bytes (including in
 payload-only mode where `ironwoodActions` is empty). Each mutated response MUST
@@ -769,23 +784,10 @@ client to rewind affected payload state and coverage.
 Coordinate a 300-series ZIP number with [^lwp-pq-transparent] and the ZIP 307
 cleanup pull request (`zcash/zips#1202` [^zips-pr-1202]).
 
-## Protobuf renumbering of `zcashlabs/lightwallet-protocol` PR #3
-
-Renumber [^lwp-pr-3] from `CompactTx` `12`/`13` and `LightdInfo` `21` to
-`14`/`15` and `22` (and payload length `1,952` -> `1,690` B) to align with
-[^lwp-pr-4] and [^hybrid-mlkem1024].
-
 ## Filtered single-block lookup
 
 Decide whether a future opt-in filtered `GetBlock` request is needed for
 clients that fetch opaque payloads for a single known height.
-
-## Hinoki `IronwoodJoinSplit` projection
-
-Define how compact payload projection maps to `IronwoodJoinSplit` under the
-joint-activation plan in [^opaque-payloads], including output-indexed
-payloads, compact nullifiers and `rho` values, flattened output indices, and
-payload ordering (see `zakura-core/common` pull request #1039).
 
 ## Recovery-witness Version 2 capacity
 
@@ -798,7 +800,7 @@ Define a Version 2 table layout before Ironwood approaches the v1 ceiling of
 These examples illustrate individual features. Inclusion here does not imply
 conformance to every requirement of this ZIP.
 
-* Protobuf schema: `lightwallet-protocol` PR #4 (<https://github.com/zcashlabs/lightwallet-protocol/pull/4>, MIT) and PR #3 (pending renumbering to `14`/`15`/`22` and `1,690` B: <https://github.com/zcashlabs/lightwallet-protocol/pull/3>, `408d9da`, MIT)
+* Protobuf schema: `lightwallet-protocol` PR #4 (<https://github.com/zcashlabs/lightwallet-protocol/pull/4>, MIT) and PR #3 (Variant 1 JoinSplit `1,690` B, fields `14`/`15`/`22`: <https://github.com/zcashlabs/lightwallet-protocol/pull/3>, `aacaa96`, MIT)
 * `ztreamer` (opaque payloads & `ztreamer.recovery`): PRs #479 (<https://github.com/zcashlabs/ztreamer/pull/479>), #483 (<https://github.com/zcashlabs/ztreamer/pull/483>), and #486 (<https://github.com/zcashlabs/ztreamer/pull/486>) (MIT or Apache-2.0)
 * Recovery-witness PIR & client libraries: `valargroup/wallet-pir` (`src/recovery-witness/`, `src/pir-query-server/src/recovery_witness/`) and `zakura-core/wallet-libraries` (`zakura/recovery-tree`, `zakura/pir-protocol/src/recovery_witness`, `zakura/pir-client`, PRs #661 and #673)
 
@@ -821,11 +823,11 @@ conformance to every requirement of this ZIP.
 
 [^lightwallet-protocol]: [Zcash Light Client Protocol (lightwallet-protocol)](https://github.com/zcash/lightwallet-protocol)
 
-[^lwp-pr-3]: [zcashlabs/lightwallet-protocol PR #3: Add opt-in Ironwood Variant 2 opaque action payload fields](https://github.com/zcashlabs/lightwallet-protocol/pull/3)
+[^lwp-pr-3]: [zcashlabs/lightwallet-protocol PR #3: Add opt-in Ironwood variant 1 JoinSplit opaque payload fields (1,690 B)](https://github.com/zcashlabs/lightwallet-protocol/pull/3)
 
 [^lwp-pr-4]: [zcashlabs/lightwallet-protocol PR #4: Add unpaired Orchard/Ironwood spend nullifiers and pqShieldedSupport](https://github.com/zcashlabs/lightwallet-protocol/pull/4)
 
-[^opaque-payloads]: [Draft ZIP: Opaque Action Payloads for Ironwood](https://github.com/zcash/zips/pull/1605)
+[^opaque-payloads]: [Draft ZIP: Opaque Output Payloads for Ironwood](https://github.com/zcash/zips/pull/1605)
 
 [^lwp-pq-transparent]: [Draft ZIP: Light Client Protocol Extensions for Post-Quantum Transparent Outputs](https://github.com/zcash/zips/pull/1530)
 
