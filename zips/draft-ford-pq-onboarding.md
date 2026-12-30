@@ -204,7 +204,8 @@ zcash:<address>?req-pqek=<base64url_ek>[&amount=...][&memo=...]
 * **Fail-closed downgrade prohibition.** A sending wallet MUST NOT ignore
   `req-pqek` or downgrade a payment request containing `req-pqek` (or an
   address carrying an external hybrid receiver derived from the account's
-  Ironwood FVK per [^hybrid-mlkem1024]) to classical ECDH-only note encryption.
+  post-key-switch Hinoki (PQ Ironwood) payment FVK per [^hybrid-mlkem1024]) to
+  classical ECDH-only note encryption.
 
 Full-key requests are the RECOMMENDED default for newly initialized
 zero-balance wallets, one-off private payments, and receiving funds while an
@@ -225,10 +226,12 @@ When a sender funds a single-use bearer gift account (such as a ZIP 324
 [^zip-0324] URI-encapsulated payment) for a recipient who does not yet have a
 wallet:
 
-1. The recipient's wallet MUST generate an independent permanent seed, Ironwood
-   full viewing key, and per-diversifier hybrid receiver and ML-KEM-1024 keypair
-   (derived from `raw_fvk` per [^hybrid-mlkem1024]) unrelated to the bearer gift
-   secret.
+1. The recipient's wallet MUST generate an independent permanent seed,
+   post-key-switch Hinoki (PQ Ironwood) payment full viewing key (`raw_fvk`,
+   committing to the account's Bonsai key [^zip-0274] per the NU9 accounts and
+   key-switch specification), and per-diversifier hybrid receiver and
+   ML-KEM-1024 keypair (derived from `raw_fvk` per [^hybrid-mlkem1024], never
+   from a pre-switch viewing key) unrelated to the bearer gift secret.
 2. The wallet sweeps the gift into its own shielded receiver and waits for
    settlement (RECOMMENDED minimum: 10 confirmations) before presenting the
    gift as claimed.
@@ -364,6 +367,8 @@ registration encoding are implemented in `ironwood-shared` in Draft PR #498 of
 [^rfc-4648]: [RFC 4648: The Base16, Base32, and Base64 Data Encodings](https://www.rfc-editor.org/rfc/rfc4648.html)
 
 [^zip-0218]: [ZIP 218: 25-second Block Target Spacing](zip-0218.md)
+
+[^zip-0274]: [ZIP 274: Bonsai: A Post-Quantum Transparent Signature Scheme](zip-0274.md)
 
 [^zip-0321]: [ZIP 321: Payment Request URIs](zip-0321.rst)
 
