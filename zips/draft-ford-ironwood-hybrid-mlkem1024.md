@@ -225,6 +225,7 @@ layout `encoded_ct || tag`:
 * `MLKEM1024_SS_LEN = 32`
 * `MLKEM1024_SEED_LEN = 64` (`d || z`)
 * `DISCOVERY_TAG_LEN = 32` (`OPAQUE_PAYLOAD_LEN - MLKEM1024_KEMELEON_CT_LEN`)
+* `DISCOVERY_LOOKUP_LEN = 16` (leading predictable PIR lookup prefix `tag[0..16]`)
 * `KEM_DERIVATION_VERSION = 0x01`, `SCOPE_EXTERNAL = 0x00`, `SCOPE_INTERNAL = 0x01`
 * `RECOVERY_GAP_WINDOW = 10` (ZIP 333 external window $W_{\text{external}} = 10$ [^zip-0333])
 * `MAX_ENCAPS_ATTEMPTS = 64` (Kemeleon § 5.1 encapsulation retry ceiling)
@@ -235,6 +236,8 @@ layout `encoded_ct || tag`:
 | `"ZcashIwKemRoot__"` | 32 B | Scope-separated KEM incoming root `kem_ivk_root_scope` |
 | `"ZcashIwDivKemSd_"` | 64 B | Per-diversifier ML-KEM-1024 seed `d || z` |
 | `"ZcashIwChgTagKy_"` | 32 B | Internal self-change discovery tag key `change_tag_key` |
+| `"ZakuraIwDiscTag1"` | 32 B | Key digest `D` and discovery tags / lookup prefixes / `cmx`-bound suffixes |
+| `"ZakuraIwChanSec1"` | 32 B | Bilateral channel secret derived from first-contact `note_key` |
 | `"ZTxIdIrnPaylLeaf"` | 32 B | Entry hash [^opaque-payloads] |
 | `"ZcashIwDlvHybCtx"` | 32 B | Context hash |
 | `"ZcashIwDlvHybKDF"` | 32 B | Hybrid note key `K` |
@@ -342,9 +345,11 @@ Every hybrid payment (including change) MUST carry a non-zero 32-byte tag in
 in protocol byte order and `ek` digest matching [^pki-pir]:
 
 $$\begin{aligned}
-\underline{\mathsf{D}} &= \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/registry/v1/ek\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{ek}}) \\
-\mathsf{tag}_0 &= \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/first-contact\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{d}} \mathbin{\|} \underline{\mathsf{pk\_d}} \mathbin{\|} \underline{\mathsf{D}}) \\
-\mathsf{change\_tag}_k &= \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/change\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{change\_tag\_key}} \mathbin{\|} k_{\text{u64 LE}})
+\underline{\mathsf{D}} &= \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \text{"zcash/ironwood/registry/v1/ek\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{ek}}) \\
+\mathsf{tag}_0 &= \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \text{"zcash/ironwood/discovery/v1/first-contact\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{d}} \mathbin{\|} \underline{\mathsf{pk\_d}} \mathbin{\|} \underline{\mathsf{D}}) \\
+\mathsf{change\_lookup}_k &= \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \text{"zcash/ironwood/discovery/v1/change\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{change\_tag\_key}} \mathbin{\|} k_{\text{u64 LE}})[0..16] \\
+\mathsf{change\_bind}_k &= \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \text{"zcash/ironwood/discovery/v1/change-bind\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{change\_tag\_key}} \mathbin{\|} k_{\text{u64 LE}} \mathbin{\|} \underline{\mathsf{cmx}})[0..16] \\
+\mathsf{change\_tag}_k &= \mathsf{change\_lookup}_k \mathbin{\|} \mathsf{change\_bind}_k
 \end{aligned}$$
 
 * **External payments:** MUST set `tag = tag_0` unless using an active
@@ -352,7 +357,7 @@ $$\begin{aligned}
   is invalid and MUST NOT be issued or paid.
 * **Internal self-change:** MUST set `tag = change_tag_k` ($k \ge 0$, monotonic
   per change output; increment `k` by `1` if `0x00^32`). Restoring wallets scan
-  `change_tag_k` with `RECOVERY_GAP_WINDOW = 10`.
+  `change_lookup_k` with `RECOVERY_GAP_WINDOW = 10` and verify full `change_tag_k` against `cmx`.
 
 ## Kemeleon § 5.1 ciphertext encoding and retry loop
 
@@ -406,7 +411,7 @@ payloads):
 
 * **Hybrid output (payment or change).** Validate `ek` (FIPS 203 § 7.2),
   compute the mandatory non-zero 32-byte tag (`tag_0`, `change_tag_k`, or
-  bilateral `tag_c` per [^payment-discovery]), run the Kemeleon § 5.1 retry
+  bilateral `tag_c` per [^payment-discovery], using `cmx`), run the Kemeleon § 5.1 retry
   loop for `(ss, encoded_ct)`, set `payload = encoded_ct || tag` (`1,690` B),
   derive `K` from `ss`, and encrypt under `K` ([Note encryption]).
 * **Every other output** (ECDH-only, padding, zero-value outputs). Attach a `1,690`-byte uniform dummy payload from a CSPRNG
@@ -445,8 +450,8 @@ JoinSplit cost: `8` additional LA for a `2×2` payment or `10×2` key switch,
 
 ### Watched key set and recovery gap window
 
-Payment Discovery PIR wallets [^payment-discovery] watch `tag_0` and
-`change_tag_k` and run `Kemeleon.DecodeCtxtR` / `ML-KEM.Decaps` only on matched
+Payment Discovery PIR wallets [^payment-discovery] watch 16-byte lookup prefixes,
+verify full 32-byte tags against `cmx`, and run `Kemeleon.DecodeCtxtR` / `ML-KEM.Decaps` only on verified
 entries using the matched `dk_{scope,j}`. Scanning-only and seed-restoring
 wallets MUST scan ahead at least `RECOVERY_GAP_WINDOW = 10` consecutive unused
 external diversifier indices (ZIP 333 $W_{\text{external}} = 10$ [^zip-0333])
@@ -478,7 +483,7 @@ bundle variant, optional `1,690`-byte `payload`, and coinbase status:
 
 Implementations SHOULD reuse `Kemeleon.DecodeCtxtR(payload[0..1658])` and
 `entry_hash` across candidate keys, and MAY pre-filter by matching
-`payload[1658..1690]` against watched tags before `ML-KEM.Decaps` (and MAY
+`payload[1658..1674]` against watched 16-byte lookups and verifying full `payload[1658..1690]` against `cmx` before `ML-KEM.Decaps` (and MAY
 optionally trial-decapsulate without tag filtering when restoring against
 non-conforming senders).
 
