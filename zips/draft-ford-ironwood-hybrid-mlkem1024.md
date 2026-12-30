@@ -16,7 +16,7 @@ in all capitals.
 
 This ZIP uses the terminology of the Zcash Protocol Specification
 [^protocol-networks], ZIP 248 [^zip-0248], ZIP 229 [^zip-0229], ZIP 32
-[^zip-0032], and Opaque Action Payloads for Ironwood [^opaque-payloads].
+[^zip-0032], ZIP 316 [^zip-0316], ZIP 333 [^zip-0333], and Opaque Action Payloads for Ironwood [^opaque-payloads].
 
 Definitions:
 
@@ -26,15 +26,24 @@ ML-KEM-1024
   `ML-KEM.KeyGen_internal(d, z)`, `ML-KEM.Encaps(ek)`, and
   `ML-KEM.Decaps(dk, c)`.
 
+Kemeleon rejection-sampling ciphertext encoding
+: `Kemeleon.EncodeCtxtR` and `Kemeleon.DecodeCtxtR` (`draft-irtf-cfrg-kemeleon-02`
+  § 5.1 [^kemeleon-02]), mapping a 1,568-byte ML-KEM-1024 ciphertext to 1,658
+  bytes indistinguishable from uniform under Module-LWE (success $\approx 0.57$).
+
+Discovery tag
+: Mandatory 32-byte non-zero tag in `payload[1658..1690]` of every hybrid
+  payment (including change) for Payment Discovery PIR [^payment-discovery].
+
 Refused note
-: An ECDH-only note found under the hybrid full viewing key outside the coinbase
+: An ECDH-only note found on a diversifier index designated as hybrid-only outside the coinbase
   exemption of [Receiving]. It is not spendable balance.
 
-Throwaway payload
-: A 1,600-byte payload holding a genuine ML-KEM-1024 ciphertext encapsulated to
-  a fresh, discarded key pair, plus 32 uniform auxiliary bytes.
+Uniform dummy payload
+: A 1,690-byte opaque payload of fresh CSPRNG uniform bytes (excluding leading
+  `"ZKR1"` and trailing `0x00^32`) attached to non-hybrid actions.
 
-Notation: `||` is concatenation, `BLAKE2b-256(p, x)` and `BLAKE2b-512(p, x)` use 16-byte personalization `p` (unpersonalized `BLAKE2b-256(x)` omits `p`), `[a]xN` is `N` bytes of `a`, and `KA^Orchard`, `KDF^Orchard`, and `PRF^ockOrchard` are from [^protocol-ibsd].
+Notation: `||` is concatenation, `BLAKE2b-256(p, x)` and `BLAKE2b-512(p, x)` use 16-byte personalization `p` (unpersonalized `BLAKE2b-256(x)` omits `p`), `SHA-256(x)` is 32-byte SHA-256, `I2LEOSP_88(j)` is the 11-byte little-endian encoding of an 88-bit ZIP 32 diversifier index `j`, `[a]xN` is `N` bytes of `a`, and `KA^Orchard`, `KDF^Orchard`, and `PRF^ockOrchard` are from [^protocol-ibsd].
 
 
 # Abstract
@@ -47,15 +56,14 @@ shared secret with an ML-KEM-1024 key encapsulation [^fips-203]. Because each
 hybrid note key depends on both shared secrets, breaking elliptic-curve key
 agreement alone cannot decrypt a note without also breaking ML-KEM-1024.
 
-The resulting ML-KEM-1024 ciphertexts are carried in the fixed 1,600-byte
-payloads of Opaque Action Payloads for Ironwood [^opaque-payloads], so wallets
-can adopt this standard with no further consensus changes. Hybrid accounts use
-a dedicated ZIP 32 key tree so recipient wallets can detect and refuse ordinary
-ECDH-only payments to a hybrid address without stored state, and senders can
-recover outgoing notes using a hybrid outgoing viewing key together with either
-the full payload or its 32-byte commitment digest. Light clients can
-trial-decrypt hybrid notes using the opt-in extensions in
-[^lwp-opaque-payloads].
+Each ML-KEM-1024 ciphertext is obfuscated with Kemeleon § 5.1 rejection
+sampling [^kemeleon-02] (`1,658` bytes) plus a mandatory 32-byte discovery tag
+(`1,690` bytes total) in the fixed opaque payloads of [^opaque-payloads].
+Independent per-diversifier ML-KEM-1024 keys derive from the account's standard
+Ironwood full viewing key (`raw_fvk`), preserving UFVK compatibility while
+enabling incoming-only viewing via a 96-byte hybrid Ironwood UIVK item. Light
+clients scan hybrid notes via [^lwp-opaque-payloads] or privately via Payment
+Discovery PIR [^payment-discovery].
 
 
 # Motivation
@@ -79,90 +87,88 @@ Ciphertexts already recorded on the blockchain remain public forever and cannot
 be re-encrypted retroactively.
 
 Opaque Action Payloads for Ironwood [^opaque-payloads] reserves a fixed
-1,600-byte payload for every action in a bundle and commits to it in consensus.
+opaque payload for every action in a Variant 2 bundle and commits to it in consensus.
 Separating on-chain transport from the encryption protocol lets wallets adopt
 or replace post-quantum KEMs without another network upgrade. Building directly
 on that transport, this ZIP specifies an interoperable ML-KEM-1024 wallet
-standard covering key derivation, payload layout, sending, and scanning.
+standard covering FVK-rooted per-diversifier keys, Kemeleon § 5.1 obfuscation,
+mandatory discovery tags, sending, scanning, and outgoing recovery.
 
-ML-KEM-1024 is already standardized in FIPS 203 [^fips-203], but unlike Pallas
-ECDH it does not support public-key diversification under a single scanning
-secret. Issuing a distinct KEM key pair per address would force trial
-decapsulation to scale linearly with the number of issued addresses and require
-tracking address history on restore. Sharing one encapsulation key per account
-keeps scanning to one decapsulation per account per action, at the cost of
-making an account's hybrid receivers linkable to each other (see
-[Privacy Implications]). Proposals such as Xiphos [^xiphos] in the Full
-Post-Quantum Privacy draft [^full-pq-privacy] target unlinkable diversified
-addresses with flat scanning cost, but rely on newer cryptography whose
-security has not yet been established. This ZIP provides standardized
-post-quantum note confidentiality that wallets can deploy now, while leaving
-the shared 1,600-byte payload format ready for a diversifiable scheme later.
+Raw FIPS 203 ML-KEM-1024 [^fips-203] ciphertexts are neither diversifiable nor
+uniform. Rather than sharing one key per account or splitting balances into a
+separate spending subtree, this ZIP derives independent per-diversifier keys
+from the account's Ironwood FVK (preserving UFVK/watch-only workflows and
+enabling a scoped UIVK), adds a mandatory 32-byte discovery tag for
+[^payment-discovery] (with a 10-address recovery gap window aligned with ZIP
+333 [^zip-0333]), and applies Kemeleon § 5.1 [^kemeleon-02] to pack uniform
+ciphertexts and tags into `1,690` bytes (see [Rationale]).
 
 
 # Privacy Implications
 
 Under this ZIP's threat model, when a hybrid receiver is known to a future
 quantum adversary, incoming hybrid notes and outgoing ciphertexts under
-`ovk_hybrid` stay confidential unless ML-KEM-1024, BLAKE2b, or
-ChaCha20-Poly1305 is broken. Under key anonymity (see [Key anonymity]),
-neither action fields nor opaque payloads identify which actions pay a known
-hybrid receiver.
+the account's outgoing viewing keys stay confidential unless ML-KEM-1024,
+BLAKE2b, or ChaCha20-Poly1305 is broken. Solving Pallas discrete logarithms on
+an exposed address recovers only `ivk` (a one-way `CommitIvk` output), not
+`raw_fvk` or `kem_ivk_root_scope`.
 
 Remaining privacy boundaries:
 
-* **Receiver linkability.** All hybrid receivers in an account share one `ek`,
-  so observing two links them today. Use separate accounts for unlinkable
-  receivers.
+* **Per-diversifier receiver unlinkability.** Each `(scope, j)` gets an
+  independent `(ek, dk)`, so distinct receivers do not link by `ek`. Reusing
+  one external receiver still links payments via static `tag_0` (see
+  [^payment-discovery] Open Issues).
 * **Bundle visibility and payload uniformity.** Among conforming wallets, every
-  Variant 2 action holds a genuine ML-KEM-1024 ciphertext (or fresh throwaway)
-  plus 32 uniform auxiliary bytes, hiding payment types under key anonymity.
+  Variant 2 hybrid output carries a 1,658-byte Kemeleon § 5.1 ciphertext plus
+  32-byte tag (`1,690` B), and non-hybrid outputs carry `1,690` uniform random bytes.
   Parent consensus [^opaque-payloads] allows arbitrary bytes, so
   non-conforming (or active Variant 0) bundles remain distinguishable.
-* **Coinbase exposure and sweeping.** Mining to a hybrid receiver publishes its
+* **Coinbase exposure and sweeping.** Mining to a receiver publishes its
   address via ZIP 213's all-zero `ovk` [^zip-0213], exposing that scope's
-  classical incoming viewing key and refused ECDH-only notes to a CRQC (hybrid
-  notes stay confidential). The separate ZIP 32 tree isolates ordinary
-  addresses. Refusing a note adds no signal, and sweeping creates a normal
-  shielded spend whose nullifier is unlinkable on chain without `nk` (subject
+  classical `ivk` and ECDH-only notes to a CRQC (hybrid notes stay confidential
+  because `kem_ivk_root_scope` derives from `raw_fvk`). Sweeping a refused note
+  creates a normal shielded spend unlinkable on chain without `nk` (subject
   only to timing and amount correlation).
 
 ## Viewing key capabilities
 
-| Holder of | Hybrid notes | Refused notes | Sent outputs | Authorize spends |
-| --- | --- | --- | --- | --- |
-| Seed, or `sk_hybrid` | Yes | Yes | Yes* | Yes |
-| Hybrid viewing key (192 B) | Yes | Yes | Yes* | No |
-| Hybrid full viewing key | No | Yes | No | No |
-| Hybrid IVK | No | Yes (scope) | No | No |
-| `ovk_hybrid` | Change only* | No | Yes* | No |
-| Ordinary keys | No | No | No | No (hybrid) |
+| Holder of | Hybrid external | Hybrid internal (change) | Refused / classical | Sent (`outCiphertext`) | Authorize spends |
+| --- | --- | --- | --- | --- | --- |
+| Seed, or Ironwood `sk` | Yes | Yes | Yes | Yes | Yes |
+| Ironwood FVK / UFVK (96 B `raw_fvk`) | Yes | Yes | Yes | Yes | No |
+| Hybrid Ironwood UIVK item (96 B) | Yes | No | External only | No | No |
+| Classical Ironwood IVK (64 B) | No | No | Scope only | No | No |
+| Ironwood `ovk` (external) | No | No | No | External payments* | No |
+| Ironwood `ovk_internal` | No | Change only* | No | Change* | No |
 
-`*` Only if encrypted with `ovk_hybrid`, given the action and (for hybrid outputs) its payload or leaf digest. Deriving `d`, `z`, and `ovk_hybrid` from `sk_hybrid` separates post-quantum capabilities from exported full viewing keys. Because `ovk_hybrid` covers payments and change, standalone export needs a separate internal key (see [Open Issues]).
+`*` Given the action and (for hybrid outputs) its `1,690`-byte payload or `ZTxIdIrnPaylLeaf` digest. `raw_fvk` derives both `kem_ivk_root_0` and `kem_ivk_root_1`; the UIVK item exposes only `dk_ext || ivk_ext || kem_ivk_root_0` (no `nk`, `ovk`, or internal change).
 
 
 # Requirements
 
-* Interoperable hybrid payments in the Ironwood pool using only Opaque Action
-  Payloads for Ironwood [^opaque-payloads] and no other consensus change.
-* Hybrid note confidentiality against an adversary that knows the receiver and
-  can compute Pallas discrete logarithms, with opaque payloads not revealing
-  which actions carry hybrid payments among conforming wallets.
-* Stateless detection and refusal of ECDH-only payments to hybrid receivers,
-  plus full restore from the wallet seed.
-* Sender recovery from `ovk_hybrid` alone given either the 1,600-byte payload
-  or its 32-byte `ZTxIdIrnPaylLeaf` digest.
+* Interoperable hybrid payments in the Ironwood pool using fixed `1,690`-byte
+  entries in Opaque Action Payloads for Ironwood [^opaque-payloads] and no other consensus change.
+* Hybrid note confidentiality against an adversary that knows hybrid receivers and
+  can compute Pallas discrete logarithms, with Kemeleon § 5.1 payloads
+  indistinguishable from uniform dummy payloads among conforming wallets.
+* Deterministic per-diversifier ML-KEM-1024 derivation from the Ironwood FVK
+  (preserving UFVK visibility and adding a 96-byte UIVK item), with seed
+  restoration over the normative 10-address gap window (ZIP 333 [^zip-0333]).
+* Mandatory 32-byte discovery tags on every hybrid payment (including change)
+  and sender recovery from scoped `ovk` / `ovk_internal` given either the
+  `1,690`-byte payload or its 32-byte `ZTxIdIrnPaylLeaf` digest.
 
 
 # Non-requirements
 
 * Retroactive confidentiality for existing ECDH-only addresses or previously
   mined notes. Recipients must rotate to hybrid receivers.
-* Unlinkability across hybrid receivers of one account (use separate accounts
-  or a future diversifiable KEM).
-* Checksummed user-facing encodings [^zip-0316], light-client transport RPCs
-  [^lwp-opaque-payloads], PCZTs, hardware wallets, multi-party signing, and
-  discovery by legacy wallets.
+* Stateless account-level refusal of ECDH-only payments without tracking hybrid
+  diversifier indices or an account-level hybrid-only policy (see [Key hierarchy]).
+* Unilateral ZIP 316 typecode assignment (see [Open Issues]), light-client RPCs
+  [^lwp-opaque-payloads], PIR server protocols [^pki-pir] [^payment-discovery],
+  PCZTs, and discovery by legacy wallets.
 
 
 # Specification
@@ -170,79 +176,100 @@ Remaining privacy boundaries:
 ## Applicability
 
 This ZIP applies to Ironwood opaque-payload bundles [^opaque-payloads] with
-fixed 1,600-byte entries `vOpaquePayloads[i]`. Wallets scan other Ironwood
+fixed `1,690`-byte entries `vOpaquePayloads[i]` (parent consensus [^opaque-payloads] MUST align to `1,690` bytes—`90` B above `1,600` B, `262` B below `1,952` B; see [Open Issues]). Wallets scan other Ironwood
 bundles with the same keys, where only ordinary trial decryption can succeed.
 Scanning covers Ironwood only. Under ZIP 2006 [^zip-2006], third parties
 cannot create new Orchard outputs to an account's addresses, and Sapling uses
 separate keys (deposits proposed disabled in NU9).
 
-Each payload is `kem_ct || aux` (1,568-byte ciphertext plus 32 trailing `aux` bytes, random by default). A companion protocol MAY occupy `aux` with a uniform 32-byte field if it uses matching uniform filler on non-hybrid actions and hashes all 1,600 bytes into `ZTxIdIrnPaylLeaf` (see [Note encryption]).
+Every hybrid payment payload (including self-change) has the fixed `1,690`-byte
+layout `encoded_ct || tag`:
+
+| Offset | Field | Length (bytes) | Contents |
+| --- | --- | ---: | --- |
+| `0..1498` | `r` | `1,498` | `VectorEncodeR(u, 4)`: 11,981-bit big-endian integer, top 3 bits of byte `0` randomized [^kemeleon-02] |
+| `1498..1658` | `c_2` | `160` | `ByteEncode_5(Compress_5(v))` (256 5-bit coefficients, $1/105$ rejection on zeros) |
+| `1658..1690` | `tag` | `32` | Mandatory non-zero 256-bit discovery tag (`tag_0` or `change_tag_k`) |
+| **Total** | | **`1,690`** | Fixed `vOpaquePayloads[i]` (`1,658` B Kemeleon § 5.1 ciphertext + `32` B tag) |
 
 ## Constants
 
-* `OPAQUE_PAYLOAD_LEN = 1,600`
-* `MLKEM1024_K = 4`
-* `MLKEM1024_EK_LEN = 1,568`
-* `MLKEM1024_CT_LEN = 1,568`
+* `OPAQUE_PAYLOAD_LEN = 1,690` (`1,658` B Kemeleon § 5.1 ciphertext + `32` B tag)
+* `MLKEM1024_K = 4`, `MLKEM1024_N = 256`, `MLKEM1024_Q = 3,329`, `MLKEM1024_DU = 11`, `MLKEM1024_DV = 5`
+* `MLKEM1024_EK_LEN = 1,568` (raw FIPS 203 `ek`; `Kemeleon.EncodeEkR` is `1,530` B, not used on the wire)
+* `MLKEM1024_RAW_CT_LEN = 1,568` (`1,408` B `c_1` + `160` B `c_2`)
+* `MLKEM1024_KEMELEON_CT_LEN = 1,658` (`1,498` B `r` + `160` B `c_2`, Kemeleon § 5.1)
 * `MLKEM1024_SS_LEN = 32`
 * `MLKEM1024_SEED_LEN = 64` (`d || z`)
-* `HYBRID_AUX_LEN = 32` (`OPAQUE_PAYLOAD_LEN - MLKEM1024_CT_LEN`)
+* `DISCOVERY_TAG_LEN = 32` (`OPAQUE_PAYLOAD_LEN - MLKEM1024_KEMELEON_CT_LEN`)
+* `KEM_DERIVATION_VERSION = 0x01`, `SCOPE_EXTERNAL = 0x00`, `SCOPE_INTERNAL = 0x01`
+* `RECOVERY_GAP_WINDOW = 10` (ZIP 333 external window $W_{\text{external}} = 10$ [^zip-0333])
+* `MAX_ENCAPS_ATTEMPTS = 64` (Kemeleon § 5.1 encapsulation retry ceiling)
 * `HybridContext = "ironwood-hybrid-mlkem1024-v1"`
-* `HybridKeyContext = "Zakura Ironwood hybrid ML-KEM-1024 note delivery"`
-* `HybridZipNumber = 65535` (placeholder)
 
 | Personalization (16 B) | Out | Use |
 | --- | ---: | --- |
-| `"ZakuraIwHybKemSd"` | 64 B | KEM seed `d` and `z` |
-| `"ZakuraIwHybOvk__"` | 32 B | `ovk_hybrid` |
+| `"ZcashIwKemRoot__"` | 32 B | Scope-separated KEM incoming root `kem_ivk_root_scope` |
+| `"ZcashIwDivKemSd_"` | 64 B | Per-diversifier ML-KEM-1024 seed `d || z` |
+| `"ZcashIwChgTagKy_"` | 32 B | Internal self-change discovery tag key `change_tag_key` |
 | `"ZTxIdIrnPaylLeaf"` | 32 B | Entry hash [^opaque-payloads] |
 | `"ZcashIwDlvHybCtx"` | 32 B | Context hash |
 | `"ZcashIwDlvHybKDF"` | 32 B | Hybrid note key `K` |
 | `"ZcashIwDlvHybOck"` | 32 B | Hybrid outgoing cipher key `ock'` |
 
-`HybridZipNumber`, `HybridKeyContext`, `HybridContext`, and personalizations
-are provisional (see [Open Issues]).
+`HybridContext` and personalizations are provisional until ZIP number assignment (see [Open Issues]).
 
 ## Keys
 
-### Hybrid spending key
+### Root Ironwood full viewing key
 
-Given a ZIP 32 seed `S` (32 to 252 bytes), `coin_type < 2^31`, and
-`account < 2^31`:
+Hybrid keys derive from the account's standard 96-byte Ironwood FVK
+`raw_fvk = ak || nk || rivk` (ZIP 32 [^zip-0032], § 4.2.3
+[^protocol-orchard-keys], § 5.6.4.4 [^protocol-orchard-fvk]); no separate ZIP
+32 `sk_hybrid` subtree is used, so existing ZIP 316 UFVKs (Typecode `0x03`)
+remain unchanged.
 
-* `(sk, c) = RegKD(HybridKeyContext, S, HybridZipNumber)` [^zip-0032]
-* `(sk, c) = CKDreg((sk, c), coin_type + 2^31, [])`
-* `(sk, c) = CKDreg((sk, c), account + 2^31, [])`
-* `sk_hybrid = sk` (32 bytes)
+### Scope-separated KEM incoming root
 
-`sk_hybrid` is used as an Orchard spending key, which Ironwood uses
-[^zip-0229]. If it is invalid under [^protocol-orchard-keys], the account has
-no hybrid keys. A wallet MUST NOT derive addresses for ordinary (ECDH-only) use
-from `sk_hybrid`.
+For `scope` $\in \{\mathtt{0x00}\;\text{(external)},\; \mathtt{0x01}\;\text{(internal)}\}$
+(98-byte input `KEM_DERIVATION_VERSION || scope || raw_fvk`):
 
-### Hybrid full viewing key and addresses
+$$\underline{\mathsf{kem\_ivk\_root}}_{\mathsf{scope}} = \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwKemRoot\_\_"},\; \mathtt{0x01} \mathbin{\|} \mathsf{scope} \mathbin{\|} \underline{\mathsf{raw\_fvk}})$$
 
-Derive `(ak, nk, rivk)`, scopes, incoming viewing keys, and addresses from
-`sk_hybrid` per [^protocol-orchard-keys] [^zip-0032] with `use_qsk = false`
-(pre-2026.8.0 derivation, see [Key hierarchy] and [Test Vectors]). Every
-address of either scope is a hybrid receiver address.
+### Per-diversifier ML-KEM-1024 key pair
 
-### KEM key pair
+For `scope` and 88-bit ZIP 32 diversifier index $j \in \{0, \dots, 2^{88}-1\}$
+(encoded as 11-byte LE $\mathsf{I2LEOSP}_{88}(j)$; 32-bit indices pad with
+seven `0x00` bytes), set `d = kem_seed[0..32]` and `z = kem_seed[32..64]`:
 
-* `d || z = BLAKE2b-512("ZakuraIwHybKemSd", sk_hybrid)` (32 B each)
-* `(ek, dk) = ML-KEM.KeyGen_internal(d, z)` [^fips-203]
+$$\begin{aligned}
+\underline{\mathsf{kem\_seed}}(\mathsf{scope}, j) &= \mathsf{BLAKE2b\text{-}512}(\text{"ZcashIwDivKemSd\_"},\; \underline{\mathsf{kem\_ivk\_root}}_{\mathsf{scope}} \mathbin{\|} \mathsf{I2LEOSP}_{88}(j)) \\
+(\underline{\mathsf{ek}}_{\mathsf{scope}, j},\; \underline{\mathsf{dk}}_{\mathsf{scope}, j}) &= \mathsf{ML\text{-}KEM.KeyGen\_internal}(d, z)
+\end{aligned}$$
 
-One key pair serves both scopes.
+The paired classical Ironwood receiver $(\underline{\mathsf{d}}_{\mathsf{scope}, j}, \underline{\mathsf{pk\_d}}_{\mathsf{scope}, j})$
+derives at the same `(scope, j)` per [^zip-0032] [^protocol-orchard-keys].
+Encapsulation keys use raw 1,568-byte FIPS 203 encoding (not Kemeleon-encoded).
 
-### Hybrid outgoing viewing key
+### Incoming-only viewing key (UIVK)
 
-* `ovk_hybrid = BLAKE2b-256("ZakuraIwHybOvk__", sk_hybrid)`
+```text
+hybrid_ironwood_ivk = dk_ext(32) || ivk_ext(32) || kem_ivk_root_0(32)   (96 bytes)
+```
 
-One `ovk_hybrid` covers all payment and change outputs built under this ZIP.
+`dk_ext || ivk_ext` is the 64-byte external Ironwood IVK
+[^protocol-orchard-keys] [^zip-0316]; holders MUST verify it parses canonically.
+It derives all external hybrid receivers, `dk_{0,j}`, and `tag_0` without
+exposing `nk`, `ovk`, or `kem_ivk_root_1` (typecode in [Open Issues]).
 
-### Hybrid viewing key
+### Self-change discovery tag key and outgoing viewing keys
 
-Raw encoding: `ak || nk || rivk || d || z || ovk_hybrid` (192 bytes exact. `ak || nk || rivk` MUST parse as a canonical Orchard FVK with valid external and internal IVKs [^protocol-orchard-keys]). Parts are unbound on import (see [Security Considerations]). Wallets SHOULD clear secret keys and intermediates from memory when no longer needed.
+$$\underline{\mathsf{change\_tag\_key}} = \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwChgTagKy\_"},\; \underline{\mathsf{kem\_ivk\_root}}_{1})$$
+
+Outgoing encryption and sender recovery use the account's standard scoped
+`ovk` (external) and `ovk_internal` (change) via `DeriveDkAndOvk^Orchard`
+[^protocol-orchard-keys] [^zip-0032]. Wallets SHOULD clear secret keys and
+intermediates from memory when no longer needed.
 
 ## Receivers
 
@@ -253,26 +280,67 @@ hybrid receiver    = 0x01 || address || ek  (1,612 bytes)
 
 `address` is the 43-byte raw Ironwood address [^protocol-orchard-addr] and `ek`
 is 1,568 bytes. Parsers MUST read the leading tag and require the exact length.
-A truncated hybrid encoding is invalid and never falls back to ECDH-only.
+A truncated hybrid encoding is invalid and MUST NOT fall back to ECDH-only.
 
 Before accepting or encapsulating to a hybrid receiver, senders MUST validate
 `ek` per FIPS 203 § 7.2 [^fips-203]: interpret the leading 1,536 bytes as 1,024
 unsigned 12-bit little-endian integers, each strictly less than `3,329` (the
 trailing 32-byte seed is unconstrained), and refuse the receiver on failure.
 
-Raw encodings have no checksum and are not user-facing (see [Open Issues]). A
-wallet gives payers external-scope hybrid receivers and, by convention, pays
-change to internal diversifier index 0 (scanning detects any valid index).
+Raw encodings have no checksum and are not user-facing; provisional ZIP 316
+typecode `0x05` (`PQHybridIronwood`) is unassigned and NOT assigned by this
+draft (see [Open Issues]). Wallets issue external hybrid receivers to payers
+and pay change to internal index `j = 0` by default (scanning checks `0` and
+any issued internal indices within `RECOVERY_GAP_WINDOW`).
+
+## Mandatory discovery tags
+
+Every hybrid payment (including change) MUST carry a non-zero 32-byte tag in
+`payload[1658..1690]`. With 32-byte network genesis hash $\underline{\mathsf{genesis\_hash}}$
+in protocol byte order and `ek` digest matching [^pki-pir]:
+
+$$\begin{aligned}
+\underline{\mathsf{D}} &= \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/registry/v1/ek\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{ek}}) \\
+\mathsf{tag}_0 &= \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/first-contact\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{d}} \mathbin{\|} \underline{\mathsf{pk\_d}} \mathbin{\|} \underline{\mathsf{D}}) \\
+\mathsf{change\_tag}_k &= \mathsf{SHA\text{-}256}(\text{"zcash/ironwood/discovery/v1/change\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{change\_tag\_key}} \mathbin{\|} k_{\text{u64 LE}})
+\end{aligned}$$
+
+* **External payments:** MUST set `tag = tag_0` unless using an active
+  bilateral channel per [^payment-discovery]. A receiver with `tag_0 == 0x00^32`
+  is invalid and MUST NOT be issued or paid.
+* **Internal self-change:** MUST set `tag = change_tag_k` ($k \ge 0$, monotonic
+  per change output; increment `k` by `1` if `0x00^32`). Restoring wallets scan
+  `change_tag_k` with `RECOVERY_GAP_WINDOW = 10`.
+
+## Kemeleon § 5.1 ciphertext encoding and retry loop
+
+Ciphertexts use `Kemeleon.EncodeCtxtR` and `Kemeleon.DecodeCtxtR` from § 5.1 of
+`draft-irtf-cfrg-kemeleon-02` [^kemeleon-02] for ML-KEM-1024
+($k=4, n=256, q=3{,}329, d_u=11, d_v=5$, $b = 11{,}981$, 3 randomized unused
+top bits in byte `0`, `1,658`-byte output, success probability $\approx 0.572$,
+expected `1.75` attempts).
+
+* **Sender retry loop.** Given validated `ek`, loop `attempt = 1 .. MAX_ENCAPS_ATTEMPTS`
+  (`64`): sample fresh 32-byte CSPRNG `m`, compute `(ss, c) = ML-KEM.Encaps_internal(ek, m)`,
+  and run `Kemeleon.EncodeCtxtR(c)` per [^kemeleon-02] § 5.1 with fresh secret
+  CSPRNG randomness (evaluating all 256 $c_2$ zero-rejection checks in constant
+  time before branching). If `EncodeCtxtR` rejects OR `encoded_ct[0..4] == "ZKR1"`
+  (`0x5A4B5231`, reserved for [^pki-pir] registrations), discard `(m, ss, c, encoded_ct)`
+  and retry with fresh `m`—the sender MUST NOT re-run `EncodeCtxtR` on a
+  rejected `c`. If all `64` attempts reject, abort and report an error.
+* **Recipient decoding.** Compute `c = Kemeleon.DecodeCtxtR(payload[0..1658])`
+  per [^kemeleon-02] § 5.1 in one deterministic non-failing pass (`1,658` B ->
+  `1,568` B raw `c`).
 
 ## Note encryption
 
-For an action whose opaque payload is `payload` (1,600 bytes), with
-`ephemeralKey`, note commitment `cmx`, net value commitment `cv_net`, and, for
-a hybrid note, ML-KEM-1024 shared secret `ss`:
+For an action whose opaque payload is `payload` (`1,690` bytes, `encoded_ct || tag`), with
+`ephemeralKey`, note commitment `cmx`, net value commitment `cv_net`, scoped
+outgoing viewing key `ovk_use` (external `ovk` or `ovk_internal`), and ML-KEM-1024 shared secret `ss`:
 
 $$\begin{aligned}
 \mathsf{native\_key}   &= \mathsf{KDF}^{\mathsf{Orchard}}(\mathsf{sharedSecret}, \mathsf{ephemeralKey}) \\
-\mathsf{ock}           &= \mathsf{PRF}^{\mathsf{ockOrchard}}(\mathsf{ovk\_hybrid}, \mathsf{cv\_net}, \mathsf{cmx}, \mathsf{ephemeralKey}) \\
+\mathsf{ock}           &= \mathsf{PRF}^{\mathsf{ockOrchard}}(\mathsf{ovk\_use}, \mathsf{cv\_net}, \mathsf{cmx}, \mathsf{ephemeralKey}) \\
 \mathsf{entry\_hash}   &= \mathsf{BLAKE2b\text{-}256}(\text{"ZTxIdIrnPaylLeaf"}, \mathsf{payload}) \\
 \mathsf{context\_hash} &= \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwDlvHybCtx"}, \mathsf{HybridContext}) \\
 \mathsf{K}             &= \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwDlvHybKDF"}, \mathsf{native\_key} \mathbin{\|} \mathsf{ephemeralKey} \mathbin{\|} \mathsf{ss} \mathbin{\|} \mathsf{cmx} \mathbin{\|} \mathsf{entry\_hash} \mathbin{\|} \mathsf{context\_hash}) \\
@@ -282,21 +350,24 @@ $$\begin{aligned}
 Here `sharedSecret` is `KA^Orchard.Agree(esk, pk_d)` for the sender and
 `KA^Orchard.Agree(ivk, epk)` for the recipient [^protocol-ibsd]. `ephemeralKey`
 and `cmx` are their 32-byte wire encodings as they appear in the action, `ss`
-is 32 bytes, and `payload` is all 1,600 bytes including `aux`.
+is 32 bytes, and `payload` is all `1,690` bytes (`encoded_ct || tag`).
 
-For a hybrid note, `encCiphertext` encrypts the ordinary note plaintext under `K` with the standard AEAD and all-zero 12-byte nonce. With `ovk_hybrid`, `outCiphertext` encrypts `pk_d || K` (64 bytes) under `ock'` with the same AEAD and nonce. Otherwise it is 80 random bytes. Every other output uses ordinary Ironwood note encryption, with `ovk_hybrid` for payments and random `outCiphertext` for non-payments.
+For a hybrid note, `encCiphertext` encrypts the ordinary note plaintext under `K` with the standard AEAD and all-zero 12-byte nonce. With `ovk_use`, `outCiphertext` encrypts `pk_d || K` (64 bytes) under `ock'` with the same AEAD and nonce. Otherwise it is 80 random bytes. Every other output uses ordinary Ironwood note encryption, with `ovk` / `ovk_internal` for payments and random `outCiphertext` for non-payments.
 
 ## Sending
 
 Conforming wallets MUST pay hybrid receivers in Ironwood opaque-payload
 bundles [^opaque-payloads] and apply this section to every Variant 2 bundle:
 
-* **Hybrid output.** Validate `ek` (FIPS 203 § 7.2), compute
-  `(ss, kem_ct) = ML-KEM.Encaps(ek)`, set `payload = kem_ct || aux`, derive `K`
-  from `ss`, and encrypt under `K` ([Note encryption]).
+* **Hybrid output (payment or change).** Validate `ek` (FIPS 203 § 7.2),
+  compute the mandatory non-zero 32-byte tag (`tag_0`, `change_tag_k`, or
+  bilateral `tag_c` per [^payment-discovery]), run the Kemeleon § 5.1 retry
+  loop for `(ss, encoded_ct)`, set `payload = encoded_ct || tag` (`1,690` B),
+  derive `K` from `ss`, and encrypt under `K` ([Note encryption]).
 * **Every other output** (ECDH-only, padding, zero-value outputs paired with
-  a non-dummy spend). Attach a throwaway payload (`payload[0..1568]` MUST be a
-  genuine ML-KEM-1024 ciphertext, never uniform random bytes). Encrypt
+  a non-dummy spend). Attach a `1,690`-byte uniform dummy payload from a CSPRNG
+  (resampling if `payload[0..4] == "ZKR1"` or `payload[1658..1690] == 0x00^32`;
+  no throwaway encapsulation needed). Encrypt
   ordinarily, except a zero-value dummy paired with a non-dummy spend when
   `enableCrossAddress = 0` keeps uniform random `encCiphertext` per ZIP 2006
   [^zip-2006] and ZIP 326 [^zip-0326].
@@ -305,136 +376,201 @@ Sender rules:
 
 * MUST NOT send ECDH-only payments to hybrid receivers (even beside a hybrid
   output).
-* MUST draw fresh CSPRNG randomness for each encapsulation, throwaway key pair,
-  and default `aux`.
+* MUST include the mandatory 32-byte discovery tag (`tag_0` or `change_tag_k`)
+  on every hybrid output (including change), even if not using PIR.
+* MUST draw fresh secret CSPRNG randomness for each encapsulation attempt,
+  Kemeleon § 5.1 encoding step, and uniform dummy payload.
 * MUST NOT encrypt the same note, payload, and context twice with different
   `ss` ([Outgoing cipher key and the fixed nonce]).
-* SHOULD set the sending account's `ovk_hybrid` on all payments (including
-  change) and pay change as a hybrid note to its internal hybrid receiver
-  (transparent- or other-pool-funded sends may omit `ovk_hybrid` or choose an
+* SHOULD set external `ovk` on payments and `ovk_internal` on change, and
+  SHOULD pay change as a hybrid note to its internal hybrid receiver
+  (transparent- or other-pool-funded sends may omit `ovk` or choose an
   account).
 
 Coinbase transactions MUST NOT use hybrid encryption (ZIP 213 [^zip-0213]
 requires zero-`ovk` recovery), and builders MUST reject hybrid coinbases.
-Variant 2 coinbases carry ordinary ECDH outputs with throwaway or chosen
+Variant 2 coinbases carry ordinary ECDH outputs with uniform dummy or chosen
 payloads and stay exempt from refusal once verified on the full transaction.
-ZIP 317 fees are in [^opaque-payloads].
+Per [^opaque-payloads], a `1,690`-byte payload contributes `5` ZIP 317 logical
+actions per Action (`1 + ceil(1690 / 500) = 5`, same as `1,600` B and `1,952` B).
 
 ## Receiving
 
-Given an Ironwood action (full, or compact 52-byte prefix), bundle variant,
-optional `payload`, and coinbase status:
+### Watched key set and recovery gap window
 
-1. If Variant 2 with 1,600-byte `payload`, compute `ss = ML-KEM.Decaps(dk, payload[0..1568])`.
-2. For external then internal scope (`ivk`):
-    1. If `ss` exists, try hybrid decryption under `K` ([Note encryption]: full
+Payment Discovery PIR wallets [^payment-discovery] watch `tag_0` and
+`change_tag_k` and run `Kemeleon.DecodeCtxtR` / `ML-KEM.Decaps` only on matched
+entries using the matched `dk_{scope,j}`. Scanning-only and seed-restoring
+wallets MUST scan ahead at least `RECOVERY_GAP_WINDOW = 10` consecutive unused
+external diversifier indices (ZIP 333 $W_{\text{external}} = 10$ [^zip-0333])
+and `10` consecutive unused internal `change_tag_k` counters, advancing on
+match.
+
+### Action trial decryption
+
+Given an Ironwood action (full, or compact 52-byte prefix), bundle variant,
+optional `1,690`-byte `payload`, and coinbase status:
+
+1. If Variant 2 with `1,690`-byte `payload` and `payload[0..4] != "ZKR1"`,
+   decode `c = Kemeleon.DecodeCtxtR(payload[0..1658])` once for the action.
+2. For external then internal scope (skipping internal scope for an external UIVK):
+    1. If `c` exists, for each watched `dk_{scope,j}` in that scope (or the
+       tag-matched `dk_{scope,j}`): compute `ss = ML-KEM.Decaps(dk_{scope,j}, c)`
+       and try hybrid decryption under `K` ([Note encryption]: full
        ChaCha20-Poly1305 with zero 12-byte nonce, or compact 52-byte ChaCha20 at
-       block 1, offset 64), verifying `ivk`, `cmx`, and `ephemeralKey`. On
-       match, return a credited hybrid note (full) or unauthenticated hybrid
-       candidate (compact) and stop.
+       block 1, offset 64), verifying `d == d_{scope,j}`, `ivk`, `cmx`, and
+       `ephemeralKey`. On match, return a credited hybrid note (full) or
+       unauthenticated hybrid candidate (compact) and stop.
     2. If hybrid decryption missed and no ordinary match exists yet, run ordinary
        trial decryption with `ivk` and retain any match.
 3. If ordinary matched, return an unauthenticated candidate (compact). On full
-   actions, credit if confirmed coinbase (Variant 0 or ordinary Variant 2),
-   else mark refused.
+   actions, credit if confirmed coinbase (Variant 0 or ordinary Variant 2) or
+   a legacy non-hybrid-only diversifier; else mark refused.
 4. Otherwise no match.
 
-Implementations MAY run `ML-KEM.Decaps` once across scopes and reuse
-`native_key` per `(scope, action)`.
+Implementations SHOULD reuse `Kemeleon.DecodeCtxtR(payload[0..1658])` and
+`entry_hash` across candidate keys, and MAY pre-filter by matching
+`payload[1658..1690]` against watched tags before `ML-KEM.Decaps` (and MAY
+optionally trial-decapsulate without tag filtering when restoring against
+non-conforming senders).
 
 Per ZIP 307 [^zip-0307], compact 52-byte scanning omits Poly1305 and yields
 candidates only. Wallets MUST NOT credit balance or grant coinbase exemption
-from block position alone. Confirm every candidate on the full transaction
+from block position alone. Confirm every candidate on the full transaction (or via Enhance PIR [^payment-discovery])
 (coinbase status, height, memo, Poly1305 tag). Failed Poly1305 authentication
 rejects the candidate outright (never credited or shown as refused).
 
 Recipient rules:
 
-* MUST NOT credit refused notes or share hybrid viewing keys (or contained
-  FVKs/IVKs) with non-implementing scanners.
-* SHOULD display refused notes distinctly and allow sweeping with `sk_hybrid`.
-* SHOULD use constant-time decapsulation and keep external behavior (requests,
+* MUST NOT credit refused notes on hybrid-only diversifiers.
+* SHOULD display refused notes distinctly and allow sweeping.
+* SHOULD use constant-time `ML-KEM.Decaps` and keep external behavior (requests,
   timing, sender responses) independent of decryption success beyond what
-  scanning reveals today. Local scan time may differ due to early exit on
-  match.
+  scanning reveals today.
 
 ## Sender recovery
 
-The holder of `ovk_hybrid` recovers an output given the action and either the
-full 1,600-byte `payload` or its 32-byte `ZTxIdIrnPaylLeaf` digest
-`entry_hash`:
+The holder of `ovk` (external) or `ovk_internal` (change)—including any FVK/UFVK
+holder—recovers an output given the action and either the full `1,690`-byte
+`payload` or its 32-byte `ZTxIdIrnPaylLeaf` digest `entry_hash`:
 
 1. If `payload` or `entry_hash` is present, compute `entry_hash` (when given
    `payload`), derive `ock` and `ock'` as in [Note encryption], decrypt
    `outCiphertext` to `pk_d || K`, decrypt `encCiphertext` under `K`, and
    verify `pk_d`, `cmx`, and `ephemeralKey`. On match, return as a hybrid note.
-2. Otherwise, or if step 1 fails, attempt ordinary recovery with `ovk_hybrid`.
+2. Otherwise, or if step 1 fails, attempt ordinary recovery with `ovk` / `ovk_internal`.
 
 Recovery reads `K` directly without KEM secrets and MUST NOT be presented as
 proof that the recipient can decrypt the note.
-
-## Changes to ZIP 32
-
-When this ZIP is assigned a number, that number replaces `HybridZipNumber`, and
-the table of registered subtrees in ZIP 32 [^zip-0032] gains a row for it with
-`ContextString = HybridKeyContext` and the use "Hybrid ML-KEM-1024 note
-delivery keys for the Ironwood pool".
 
 
 # Rationale
 
 ## Key hierarchy
 
-A separate ZIP 32 subtree (`sk_hybrid`) guarantees every derived address is a
-hybrid receiver, enabling stateless refusal after seed restore and isolating
-ordinary from hybrid addresses on exposure. The trade-off is two Ironwood
-balances per account, registered-derivation support on separate signers, and no
-discovery by legacy wallets (see [Non-requirements]).
+Deriving per-diversifier ML-KEM-1024 keys from `raw_fvk` via scope-separated
+`kem_ivk_root_scope` (rather than a dedicated `sk_hybrid` ZIP 32 subtree)
+preserves existing UFVKs, watch-only/auditor tools, hardware-signer workflows,
+and a single Ironwood balance per account, while `kem_ivk_root_0` supports a
+96-byte external-only UIVK item and per-diversifier keys eliminate intra-account
+`ek` linkability. Mandatory discovery tags keep scanning $O(1)$ per action for
+both PIR and tag-filtering wallets. Accepted trade-offs: (1) ECDH-only refusal
+requires local state or an account-level hybrid-only policy rather than
+stateless `sk_hybrid` detection; (2) compromising `raw_fvk` exposes ML-KEM
+viewing (whereas breaking Pallas DLOG on addresses yields only `ivk`, not
+`raw_fvk`); and (3) offline seed restore uses `RECOVERY_GAP_WINDOW = 10`
+(ZIP 333).
 
-Deriving `d || z` and `ovk_hybrid` from `sk_hybrid` keeps both post-quantum secrets computationally separated from exported classical full viewing keys. One `ovk_hybrid` suffices because it is private and bundles belong to one sending account. With `use_qsk = false`, `sk_hybrid` is compatible with the provisional `SoK^sk` witness in ZIP 2005 [^zip-2005] (relying on post-quantum zero knowledge and a trusted prover if invoked).
+| Choice | Scan cost (no PIR / PIR) | UFVK / UIVK export | Linkability | ECDH-only refusal | Restore |
+| --- | --- | --- | --- | --- | --- |
+| This ZIP (FVK, per-diversifier) | $O(1)$ w/ tag ($O(D)$ blind) / $O(1)$ | Existing UFVK; 96 B UIVK | Unlinkable | Stateful / policy | Gap `10` |
+| `sk_hybrid`, 1 KEM/acct | 1 decaps/acct | New 192 B key (breaks UFVK) | Within acct | Stateless | Stateless |
+| Xiphos from FVK [^full-pq-privacy] | 1 decaps/acct | Existing UFVK; 96 B UIVK | Unlinkable | Stateful / policy | Stateless |
 
-| Choice | Scan cost | Export | Linkability | Restore |
-| --- | --- | --- | --- | --- |
-| This ZIP (`sk_hybrid`, 1 KEM/acct) | 1 decaps/acct | 192 B key | Within acct | Stateless |
-| KEM from FVK [^full-pq-privacy] | 1 decaps/acct | Existing FVK | Within acct (with ML-KEM) | Stateless |
-| 1 KEM per address | Linear | New export | Unlinkable | Bounded gap |
+## Kemeleon § 5.1 rejection sampling
+
+Raw FIPS 203 ciphertexts (`1,568` B) are distinguishable from uniform bytes on
+a single action (error rate $\approx 2 \times 10^{-7}$ due to `Compress_11`
+preimage bias mod $3{,}329$; see [^kemeleon-02] § 2), forcing throwaway
+encapsulations without Kemeleon. Kemeleon § 5.1 (`1,658` B + `32` B tag =
+`1,690` B) eliminates throwaway encapsulations, saves `262` B vs. Kemeleon § 4
+(`1,952` B), keeps ZIP 317 at `5` logical actions, and preserves `4`-slot `4k8`
+row packing in [^payment-discovery] (`4 * 1,858 = 7,432 <= 8,192` B), at the
+cost of expected `1.75` attempts and constant-time 11,982-bit arithmetic.
+
+| Variant | Ciphertext | Tag | Total | Success | ZIP 317 LA | Discovery `4k8` slots/row |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Raw FIPS 203 (needs throwaway) | 1,568 B | 32 B | 1,600 B | 1.00 | 5 | 4 (`1,120` B pad) |
+| **Kemeleon § 5.1 (this ZIP)** | **1,658 B** | **32 B** | **1,690 B** | **~0.57** | **5** | **4 (`760` B pad)** |
+| Kemeleon § 4 (non-rejecting) | 1,920 B | 32 B | 1,952 B | 1.00 | 5 | 3 (`2,132` B pad)* |
+
+`*` At `1,952` B, `DiscoveryEntry` is `2,120` B (`4 * 2,120 > 8,192`), cutting `4k8` row capacity by 25%.
+
+### Encapsulation key encoding note (`Kemeleon.EncodeEkR`)
+
+Raw 1,568-byte FIPS 203 `ek` is kept instead of 1,530-byte `Kemeleon.EncodeEkR`
+([^kemeleon-02] § 5.1) because `ek` appears only in explicitly typed receivers,
+`req-pqek` URIs [^pq-onboarding], and `"ZKR1"` registrations [^pki-pir]—never
+disguised as uniform bytes. This keeps 1-shot keygen without rejection loops
+and leaves PKI PIR row packing unchanged (`5 * 1,604 = 8,020 <= 8,192` B;
+`1,530` B still fits at most 5 entries).
+
+### Deterministic encoding applicability (`draft-irtf-cfrg-kemeleon-02` § 5.2)
+
+Because recipients only decode (`Kemeleon.DecodeCtxtR`) and never re-encode,
+[^kemeleon-02] § 5.2's `ss -> (K', rnd)` key split is not used on the wire.
+Implementations needing reproducible encoding (e.g., test vectors or PCZT) MAY
+derive per-attempt `EncodeCtxtR` randomness from an independent sender DRBG
+seed (distinct from `ss`, still advancing `m` on every rejection).
 
 ## Outgoing recovery in `outCiphertext`
 
-Because `K` depends on `ss`, storing `pk_d || esk` breaks sender recovery. Encrypting `ss` or `K` inside `vOpaquePayloads` would lengthen every action, including throwaway filler. Storing `pk_d || K` under `ock'` preserves an 80-byte `outCiphertext` and `ovk_hybrid`-only recovery (even from a retained 32-byte `ZTxIdIrnPaylLeaf` digest), at the cost of no longer proving recipient delivery (see [Sender recovery]).
+Because `K` depends on `ss`, storing `pk_d || esk` breaks sender recovery. Encrypting `ss` or `K` inside `vOpaquePayloads` would lengthen every action. Storing `pk_d || K` under `ock'` preserves an 80-byte `outCiphertext` and `ovk` / `ovk_internal`-only recovery (even from a retained 32-byte `ZTxIdIrnPaylLeaf` digest), while standard scoped `ovk` and `ovk_internal` separate payment from change viewing automatically.
 
-## Payload layout, context, and action binding
+## Mandatory discovery tags and action binding
 
-An ML-KEM-1024 ciphertext uses 1,568 bytes of the 1,600-byte payload, leaving
-32 trailing bytes (`aux`). Hashing all 1,600 bytes via `ZTxIdIrnPaylLeaf` binds
-`aux` into authenticated decryption and transaction commitments and lets
-companion protocols occupy it without altering base decryption. Binding
-`ephemeralKey`, `cmx`, `entry_hash`, and `context_hash` into `K` prevents
-payload transplantation across actions. `ek` is omitted because ML-KEM already
-hashes it into `ss` [^fips-203]. `HybridContext` is fixed so `ock'` is
-recomputable by an `ovk_hybrid` holder from `ovk_hybrid` and public action data
-during recovery while domain-separating future schemes.
-
-## Genuine throwaway ciphertexts
-
-Uniform random bytes fail on a single payload. Under FIPS 203 [^fips-203], an ML-KEM-1024 ciphertext encodes `ByteEncode_11(Compress_11(u)) || ByteEncode_5(Compress_5(v))` (`1,408 + 160 = 1,568` bytes). Because `2,048` does not divide `q = 3,329`, of the `2,048` possible 11-bit values of `u`, `1,281` have two preimages modulo `3,329` and `767` have one. Under MLWE uniformity of `u`, real ciphertexts hit the two-preimage set with probability `2,562 / 3,329` (about 77.0%), compared with `1,281 / 2,048` (about 62.5%) for uniform random bytes. A count test separates them with accuracy above `99.9999%` (error rate about $2 \times 10^{-7}$). Fresh throwaway ciphertexts are indistinguishable under key anonymity.
-
-## Refusal of ECDH-only payments and coinbase handling
-
-Ignoring valid ECDH-only notes hides user funds, while crediting them silently
-drops requested protection. Refusing, displaying, and allowing sweeps keeps
-funds reachable and makes exposure visible. Shielded coinbases remain exempt
-because ZIP 213 [^zip-0213] requires publicly recoverable ECDH outputs. The
-exemption applies to Variant 0 and ordinary Variant 2 coinbases valid under
-consensus once verified on the full transaction, while builders reject hybrid
-coinbase outputs.
+Requiring `tag` (`tag_0` or `change_tag_k`) in `payload[1658..1690]` ensures
+[^payment-discovery] recipients never miss payments from scanning-only senders.
+Hashing all `1,690` bytes via `ZTxIdIrnPaylLeaf` binds both `encoded_ct` and
+`tag` into decryption and consensus commitments, preventing tag stripping or
+transplantation; `ek` is already hashed into `ss` by ML-KEM [^fips-203].
 
 
 # Security Considerations
 
+## Quantum confidentiality under FVK derivation
+
+Solving Pallas discrete logarithms on exposed hybrid receivers recovers only
+`ivk = CommitIvk(rivk, ak, nk)`, not `raw_fvk` or `kem_ivk_root_scope`, so
+harvest-now, decrypt-later confidentiality holds. Conversely, compromising
+`raw_fvk` (UFVK) exposes both classical and ML-KEM viewing for the account,
+while a hybrid UIVK exposes only external incoming notes.
+
+## Constant-time arithmetic, retries, and Kemeleon side channels
+
+Per [^kemeleon-02] § 6.2–6.3:
+
+* **Secret encoding randomness.** All randomness for `SamplePreimage`,
+  `IntegerRandomizeUnused`, and $c_2$ zero checks MUST be kept secret and
+  discarded after encoding; leaking it lets observers distinguish `encoded_ct`
+  from uniform dummies.
+* **Constant-time big-integer arithmetic.** `SamplePreimage`, `VectorEncodeR`
+  (11,982-bit integer), the $\text{msb}(r)$ check, and all 256 $c_2$ checks
+  MUST run in fixed-width constant time before branching on accept/reject.
+  `ML-KEM.Decaps` MUST be constant-time; `VectorDecodeR` SHOULD use fixed-width
+  arithmetic for defense in depth.
+* **Retry timing.** Geometric retries ($\approx 0.57$ success, mean `1.75`)
+  can leak hybrid output presence via build latency; wallets SHOULD build all
+  outputs before broadcast and avoid exposing fine-grained timing. Every retry
+  MUST run fresh `ML-KEM.Encaps` with fresh `m` (never reuse a rejected `c`).
+
 ## Key anonymity
 
-Composite unlinkability of payloads and ciphertexts requires both IND-CCA security and ML-KEM-1024 key anonymity. Maram and Xagawa [^mx-2023] proved anonymity for round-3 Kyber (resolving barriers identified in [^gmp-2022]), and this ZIP assumes without proof that it carries over to FIPS 203 ML-KEM-1024. Relative to Kyber, FIPS 203 removed the `m` pre-hash and the final ciphertext hash in key derivation, and changed implicit rejection to `J(z || c)`. Both properties and `ss` secrecy also require fresh CSPRNG randomness (see [Sending]).
+Composite unlinkability requires IND-CCA security, ML-KEM-1024 key anonymity
+(proven for round-3 Kyber in [^mx-2023] after [^gmp-2022] and assumed for FIPS
+203), and Kemeleon § 5.1 Module-LWE uniformity [^kemeleon-02]. Reusing `tag_0`
+across repeated first-contact payments to one address links those payments
+(see [^payment-discovery] Open Issues).
 
 ## Outgoing cipher key and the fixed nonce
 
@@ -446,62 +582,35 @@ collides across distinct keys only negligibly), so fresh encapsulations, fresh
 ephemeral keys, and distinct personalizations keep `K` and `ock'` unique and
 separated.
 
-## Decapsulation cost and side channels
+## Unbound receivers and policy-based ECDH refusal
 
-Senders can force one decapsulation per applicable action per scanning account.
-Non-constant-time decapsulation leaks a key-recovery oracle, while
-match-dependent network requests leak which actions belong to the wallet (see
-[Receiving]).
-
-## Unbound receiver and viewing keys
-
-Neither raw hybrid receivers nor raw hybrid viewing keys bind their fields
-cryptographically:
-
-* **Wrong or substituted** `ek` **or ordinary address.** Corruption,
-  substitution, or pairing `ek` with an ordinary address prevents the recipient
-  from finding or spending the note without out-of-band plaintext. Checksums
-  catch corruption only, and substitution exposes notes to the substitute key
-  holder after a discrete-logarithm break.
-* **Recovery is not proof of delivery.** Reading `K` from `outCiphertext`
-  succeeds even when `ek` is wrong or substituted (see [Sender recovery]).
-* **Unverified viewing keys.** A view-only wallet cannot verify that imported
-  `d || z` and `ovk_hybrid` match the full viewing key without `sk_hybrid`.
-
-Refusal of ECDH-only payments is enforced only by wallets implementing
-[Receiving], since consensus accepts ECDH-only outputs.
+Raw hybrid receivers do not bind `(d, pk_d)` to `ek`: substituting `ek` breaks
+recipient decryption while `outCiphertext` recovery still succeeds (see [Sender recovery]).
+Because hybrid and classical receivers share one FVK, ECDH-only downgrade
+refusal relies on wallet state or account policy tracking hybrid-only
+diversifier indices (consensus accepts ECDH-only outputs).
 
 
 # Test Vectors
 
 Hexadecimal, in BLAKE2b output order or raw protocol encodings.
 
-## Hybrid spending key vectors
+## FVK-derived KEM root, per-diversifier seeds, and change-tag key
 
-Seed `[0x01]x32`, `HybridKeyContext`, `HybridZipNumber = 65535`:
+Using synthetic 96-byte input `raw_fvk = [0x01]x32 || [0x02]x32 || [0x03]x32`:
 
-* coin type 1, account 0: `sk_hybrid = 91ff0db6950a5175709fcf80bccbc3facdb3a59b17eff658373b93c7976bc6c4`
-* coin type 133, account 2: `sk_hybrid = d41708fddf7c448849789e59d204b19b83acf770e8a5354483100dc9c6c5421e`
-
-## Hybrid full viewing key and address vectors
-
-For seed `[0x01]x32`, coin type 1, account 0 (`use_qsk = false`):
-
-* `ak || nk || rivk` (96 B):
-  `26590811dfcf1dc361b60a27de1c5aa7bea9a2f3d1272298360408a1f995b83674d2ede99b7264ad50da1ad035122fceb8d40e3c48aa729ef0b66515af2cb027d2b687c1c5d62aa462ad04125fb158334469880779b771cc4028e279614c2311`
-* external address, index 0 (43 B):
-  `bfcc9e2c0ce12fbf36baf55d6f195b1318c39c252bd21cb6b687d079cb448da60a009f127dcba90ce5f98b`
-* internal address, index 0 (43 B):
-  `9eec2b5480024547c3771e66d38dc5a2944872a11d8fd2b6798f2fa77aa015d0336d5eee7b5351b10b2b3e`
-
-## KEM seed and outgoing viewing key vectors
-
-* `sk_hybrid = [0x01]x32`:
-    * `d || z = cf83da5a0f7d74cb695b1049196dd7713cb9ad21cb39b0771527301033fadb9551f7865e294e0c757ab90130a1bd4a2cae530f5f1eddd40c1b907a3c00357c50`
-    * `ovk_hybrid = 15d9e029836bb52ccc8e801a1a4195f0385806d8cbf38b92e5a9867428a419bf`
-* seed `[0x01]x32`, coin type 1, account 0:
-    * `d || z = 485317f931dd2394960f666a715a602d806c75563d97d0f1ef20451afa8a86789194500530ebfd20dc29be9b0b391dcbbe6f7dfc09b73ddc870686afa9dec1e0`
-    * `ovk_hybrid = 539fd940cbc089275032dd7fa4b7712138a0af3f77359e079976b38b11a4aee6`
+* `kem_ivk_root_0` (`scope = 0x00`, 32 B):
+  `7281015b16a81fe497ef5c03a50adac03a22f188c7f07bc86ac43dcf20841aed`
+* `kem_ivk_root_1` (`scope = 0x01`, 32 B):
+  `73e9a410cdf7a61f0bf86b61a36e6e3bef510fc4d03fb512d976dff48d7dc457`
+* `kem_seed(0x00, 0)` (`d || z`, 64 B):
+  `83394f246eefd0a8c67a79f044f7c7c9d0dddbd82fa8494d770a423771e96e0a89835895b172882889d1b1a726b6e0498511955d4cad9906d1ae6a24a18da98b`
+* `kem_seed(0x00, 1)` (`d || z`, 64 B):
+  `7689c3d70db4f7ee73372425093aee6c80660c0a1189bbcab3181a695a042cea6dd38961ad838a7f5b6855439545581c502e6dcbfb48c99bb582a927eb55d275`
+* `kem_seed(0x01, 0)` (`d || z`, 64 B):
+  `12d97454708c3a3a9988b00273cd95f5702dd9b090ceef706ac6e2932d172db789edf00133a4cb44ca38cb6d7cfcdbd95121af5933ee2e818c4f65c872fdd686`
+* `change_tag_key` (32 B):
+  `6c1e235f3f8d7d2ea7156e840944272ba9c449ce8942ca685c5d2cb607ef3785`
 
 ## Context hash vector
 
@@ -518,66 +627,55 @@ Inputs: `native_key = [0x01]x32`, `ephemeralKey = [0x02]x32`, `ss = [0x03]x32`,
 * `K`: `e94803f835003591f5087a2dd61c6e2abae806c6cb7450921ed81e6aa72b6b20`
 * `ock'`: `96a188b70e4283d82625d961211a85a60233a78a96368cb3fd0688846a5f908e`
 
-## Whole-action ML-KEM-1024 round-trip digests
+## Whole-action ML-KEM-1024 + Kemeleon § 5.1 round-trip vectors
 
-Recipient seed `[0x01]x32`, sender seed `[0x02]x32` (both coin type 1,
-account 0, external index 0 for receiver digest, unpersonalized BLAKE2b-256 for
-key and receiver digests). PR `#1057` asserts 5 known-answer vectors. Full
-round-trip vectors live in `ironwood-hybrid-bench`.
-
-* `ek` (1,568 B) BLAKE2b-256: `1f877ecf24d9d9ffee232294a09bed6940dff448e6e9f2b67ba0fc3e5734be1e`
-* receiver (1,612 B) BLAKE2b-256: `0d2f0401babcc508452105455a8d08e055ad8fc3d4647c14e1ec11041c6e58bd`
-* sender `ovk_hybrid`: `bddcd33ca5ccf85119a32eba61565b657e2c85d43cf77fe42342c5db6fbdf375`
-
-| Case | Value (zat) | `ZTxIdIrnPaylLeaf` | `cmx` | `epk` | Compact / Full / Recovery |
-| --- | ---: | --- | --- | --- | --- |
-| Fixed 1,600 B (`aux = [0xab]x32`) | 75,000 | `df9d30c6887322f7194412555c0fab912c9cfdce4b4fc13f4f58e7fde3240214` | `ecafd1b79f6f620f308571ffd7f96ea9537bd1be14768d6b28439bef02a3cf24` | `d558c1b9bea103ccd9bffcadcd3deb0cb712aed2bd00e30727b3f760b70e7f03` | Candidate hybrid / Credited hybrid / Hybrid (full & leaf) |
-| Refused ECDH-only (1,600 B) | 12,345 | n/a | `19f97a49dba7754d973ee90b823665443d0e42cf4286e33ddaf0c97bf0e4c421` | `cc48d730a9cadf359decfde7fe52b5039a7d93981a32b84280ee8bd12b26489d` | Candidate refused / Refused (not spendable), coinbase credited / Ordinary |
-
-Flipping the final byte of the hybrid case's 1,600-byte payload rejects hybrid
-scanning and recovery. Self-contained vectors including `rseed`, `rho`, and `m`
-will follow once provisional identifiers are finalized.
+**TODO:** Regenerate full end-to-end test vectors (seed -> canonical Ironwood
+`raw_fvk` -> `kem_ivk_root_0`/`1` -> per-diversifier `ek`/`dk` -> `tag_0` and
+`change_tag_0` -> `ML-KEM.Encaps` + `Kemeleon.EncodeCtxtR` `1,658`-byte
+encoded ciphertext -> `1,690`-byte `payload` -> `ZTxIdIrnPaylLeaf`, `cmx`,
+`epk`, compact/full decryption, and `ovk` recovery, plus single-bit mutation
+and Kemeleon rejection-sampling test cases) once the reference implementation
+updates from the earlier `sk_hybrid` / `1,600`-byte prototype to FVK derivation
+and Kemeleon § 5.1.
 
 
 # Deployment
 
 Wallets can adopt this standard after activation of Opaque Action Payloads for
-Ironwood [^opaque-payloads] (proposed for NU9). No separate network upgrade is
+Ironwood [^opaque-payloads] (proposed for NU9, aligned to `1,690`-byte payloads). No separate network upgrade is
 required.
 
 
 # Reference implementation
 
-* Hybrid note encryption and ML-KEM-1024 helpers (prototype):
+* Hybrid note encryption and ML-KEM-1024 helpers (earlier `sk_hybrid` / `1,600`-byte prototype, pending update to FVK derivation and Kemeleon § 5.1 `1,690`-byte payloads):
   `zakura-core/common` pull request #1057 (rebased on `main` after #1005,
   superseding #1014).
 
 
 # Open Issues
 
+* **ZIP 316 typecode registration (`0x05` / `PQHybridIronwood`).** ZIP 316
+  [^zip-0316] assigns `0x00`–`0x04`; `0x05` is unassigned and NOT assigned by
+  this draft. Coordinate registration for: (1) full hybrid receiver
+  `d || pk_d || ek` (1,611 B), (2) 79-byte short receiver [^pki-pir], and (3)
+  96-byte UIVK item `dk_ext || ivk_ext || kem_ivk_root_0`, forbidding
+  co-inclusion with a classical Ironwood receiver in one Unified Address.
+* **Parent consensus payload length (`1,690` B).** Coordinate updating
+  [^opaque-payloads] (`zcash/zips#1605`) to `1,690` bytes (`90` B above `1,600`
+  B, `262` B below `1,952` B).
 * **Hinoki `IronwoodJoinSplit` outputs.** This draft follows the provisional
   Action-based encoding in [^opaque-payloads]. Under Hinoki
   `IronwoodJoinSplit` outputs (which have no value commitment `cv`), the base
   `ock` input to `ock'` substitutes the JoinSplit `rho`-based `ock` derivation
   (see `zakura-core/common` pull request #1039) while keeping
   `ZcashIwDlvHybOck` and `out_plaintext = pk_d || K` unchanged.
-* **Final identifiers and domain tags.** Finalize `HybridZipNumber`,
-  `HybridKeyContext`, `HybridContext`, and BLAKE2b personalizations (replacing
-  `"Zakura..."` prefixes), which changes all keys and test vectors.
-* **Setting** `use_qsk`. Decide `use_qsk = false` vs. `true` (ZIP 2005
-  witnesses, FROST, and hardware-wallet recovery) before issuing receivers.
-* **Derivation root.** Compare `sk_hybrid` vs. full viewing key ([Key
-  hierarchy], [^full-pq-privacy]) and optional 128-byte bound viewing key.
-* **User-facing encodings and standalone** `ovk_hybrid`. Specify checksummed
-  encodings for hybrid receivers (without an adjacent ECDH-only receiver for
-  the same pool) and viewing keys, plus a separate internal key for standalone
-  `ovk_hybrid` export ([Viewing key capabilities]).
-* **Private retrieval and PCZT/sweep policy.** Private retrieval (such as PIR),
-  PCZT payload support, signer checks, and automatic sweep policy for refused
-  notes.
-* **Outgoing cipher key binding and KEM migration.** Whether to bind
-  `encCiphertext` (or its tag) into `ock'` ([Outgoing cipher key and the fixed
-  nonce]), and migrating to a diversifiable KEM such as Xiphos [^xiphos].
+* **Final identifiers and refusal policy.** Finalize `HybridContext` and
+  BLAKE2b personalizations upon ZIP assignment, and define default hybrid-only
+  diversifier refusal policies for existing accounts sharing an FVK.
+* **PCZT, hardware signers, and KEM migration.** Specify PCZT opaque-payload
+  support, constant-time Kemeleon § 5.1 for constrained signers, automatic
+  sweep policy, and migration to a diversifiable KEM such as Xiphos [^xiphos].
 
 
 # References
@@ -588,11 +686,15 @@ required.
 
 [^protocol-orchard-addr]: [Zcash Protocol Specification. Section 5.6.4.2: Orchard Raw Payment Addresses](protocol/protocol.pdf#orchardpaymentaddrencoding)
 
+[^protocol-orchard-fvk]: [Zcash Protocol Specification. Section 5.6.4.4: Orchard Full Viewing Keys](protocol/protocol.pdf#orchardfvkencoding)
+
 [^protocol-orchard-keys]: [Zcash Protocol Specification. Section 4.2.3: Orchard Key Components](protocol/protocol.pdf#orchardkeycomponents)
 
 [^protocol-ibsd]: [Zcash Protocol Specification. Section 4.19: In-Band Secret Distribution (Sapling and Orchard)](protocol/protocol.pdf#saplingandorchardinband)
 
 [^fips-203]: [NIST FIPS 203: Module-Lattice-Based Key-Encapsulation Mechanism Standard. August 2024.](https://doi.org/10.6028/NIST.FIPS.203)
+
+[^kemeleon-02]: [Felix Günther, Douglas Stebila, and Shannon Veitch. "Kemeleon Encodings", draft-irtf-cfrg-kemeleon-02. July 2026.](https://www.ietf.org/archive/id/draft-irtf-cfrg-kemeleon-02.html)
 
 [^gmp-2022]: [Paul Grubbs, Varun Maram, and Kenneth G. Paterson. "Anonymous, Robust Post-Quantum Public Key Encryption." EUROCRYPT 2022.](https://doi.org/10.1007/978-3-031-07082-2_15)
 
@@ -612,6 +714,8 @@ required.
 
 [^zip-0326]: [ZIP 326: NU6.3 Consequences for Wallets](zip-0326.md)
 
+[^zip-0333]: [ZIP 333: Account-Level Receiver Discovery](zip-0333.md)
+
 [^zip-2005]: [ZIP 2005: Ironwood Quantum Recoverability](zip-2005.md)
 
 [^zip-2006]: [ZIP 2006: Restricting Transfers into the Orchard Pool](zip-2006.md)
@@ -619,6 +723,12 @@ required.
 [^opaque-payloads]: [Draft ZIP: Opaque Action Payloads for Ironwood](https://github.com/zcash/zips/pull/1605)
 
 [^lwp-opaque-payloads]: [Draft ZIP: Light Client Protocol Extensions for Ironwood Opaque Action Payloads](draft-ford-lightwallet-ironwood-opaque-payloads.md)
+
+[^pki-pir]: [Draft ZIP: On-Chain ML-KEM-1024 Key Registry and PIR Lookup for Ironwood](draft-ford-ironwood-mlkem-pki-pir.md)
+
+[^payment-discovery]: [Draft ZIP: Private Payment Discovery PIR, Bucket-Row Segments, and Seed Recovery for Ironwood](draft-ford-ironwood-mlkem-payment-discovery-pir.md)
+
+[^pq-onboarding]: [Draft ZIP: Zero-Balance Post-Quantum Onboarding and Self-Funded Key Registration](draft-ford-pq-onboarding.md)
 
 [^full-pq-privacy]: [Draft ZIP: Full Post-Quantum Privacy. Jack Grigg. Branch draft-str4d-full-pq-privacy of zcash/zips.](https://github.com/zcash/zips/tree/draft-str4d-full-pq-privacy)
 
