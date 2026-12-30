@@ -22,7 +22,8 @@ interpreted as defined in the companion ML-KEM-1024 Key Registry ZIP
 [^pki-pir]. The terms "payment request URI" and "required parameter" are to be
 interpreted as described in ZIP 321 [^zip-0321]. The terms "opaque payload"
 and "opaque payload bytes" are to be interpreted as described in the draft
-Opaque Action Payloads for Ironwood ZIP [^opaque-payloads].
+Opaque Output Payloads for Ironwood ZIP [^opaque-payloads] (Hinoki Ironwood
+variant 1 `(4, 1)` `IronwoodJoinSplit`).
 
 This document defines the following terms:
 
@@ -35,10 +36,10 @@ Full-key PQ payment request
 
 Self-funded registration
 
-: A dedicated shielded NU9 Ironwood Variant 2 transaction (fixed `1,690`-byte
-  payload per action) carrying one or more `"ZKR1"(4) || ek(1,568) || 0x00^118`
-  actions funded by the registrant's own shielded balance after a random timing
-  delay.
+: A dedicated shielded NU9 Hinoki Ironwood Variant 1 `(4, 1)`
+  `IronwoodJoinSplit` transaction (fixed `1,690`-byte payload per JoinSplit
+  output) carrying one or more `"ZKR1"(4) || ek(1,568) || 0x00^118` outputs
+  funded by the registrant's own shielded balance after a random timing delay.
 
 
 # Abstract
@@ -122,9 +123,10 @@ immediately over messaging, NFC, or animated QR codes, and register a reusable
   to authenticate the recipient's payment request.
 * **Zero-balance static 79-byte QR registration.** Users who want a compact
   79-byte short PQ receiver must fund a dedicated shielded `ZKR1` transaction
-  (a real 2-action tx = `10` logical actions: `10,000` zatoshis at ZIP 2009's
-  `1,000` zat/LA, or `50,000` zatoshis at currently active ZIP 317's `5,000`
-  zat/LA, under the flat `5 LA/action` fee policy of [^opaque-payloads]).
+  (one `2×2` payment JoinSplit = `10` logical actions: `10,000` zatoshis at
+  ZIP 2009's `1,000` zat/LA, or `50,000` zatoshis at currently active ZIP 317's
+  `5,000` zat/LA, under the `+4` additional LA/output payload fee policy of
+  [^opaque-payloads]).
 
 
 # Privacy Implications
@@ -140,10 +142,11 @@ immediately over messaging, NFC, or animated QR codes, and register a reusable
   link the transparent funding graph directly to $\underline{\mathsf{ek}}$.
   Wallets SHOULD fund `ZKR1` transactions exclusively from shielded notes.
 * **Batch ordering.** When a wallet registers multiple keys in one dedicated
-  `ZKR1` bundle (`1..=8` actions: `5 LA` incremental per action; `40 LA` for
-  an 8-action bundle = `40,000` zatoshis under ZIP 2009 or `200,000` zatoshis
-  under active ZIP 317, or `45 LA` = `45,000` / `225,000` zatoshis with one
-  funding/change action), sorting distinct keys in ascending order of
+  `ZKR1` bundle (`1..=8` outputs across `2×2` or `5×5` payment JoinSplits:
+  `5` marginal LA per output; `40 LA` for 8 outputs excluding shape padding =
+  `40,000` zatoshis under ZIP 2009 or `200,000` zatoshis under active ZIP 317,
+  or `50 LA` = `50,000` / `250,000` zatoshis across two `5×5` JoinSplits with
+  change/padding), sorting distinct keys in ascending order of
   $\underline{\mathsf{D}}$ avoids leaking local key-generation order.
 
 
@@ -153,7 +156,7 @@ immediately over messaging, NFC, or animated QR codes, and register a reusable
   immediately without prior on-chain registration or third-party coordination.
 * Legacy wallets that do not support `req-pqek` MUST fail closed rather than
   falling back to ECDH-only encryption.
-* A registration action (`ZKR1`) MUST NEVER be combined with a payment action
+* A registration output (`ZKR1`) MUST NEVER be combined with a payment output
   or gift-sweep transaction.
 * A wallet MUST confirm on-chain inclusion and verify its own entry through
   `/registry/v1` before displaying a 79-byte short PQ receiver.
@@ -235,7 +238,7 @@ wallet:
 2. The wallet sweeps the gift into its own shielded receiver and waits for
    settlement (RECOMMENDED minimum: 10 confirmations) before presenting the
    gift as claimed.
-3. The wallet MUST NOT embed a `ZKR1` registration action for its permanent
+3. The wallet MUST NOT embed a `ZKR1` registration output for its permanent
    $\underline{\mathsf{ek}}$ inside the gift-sweep transaction. Registration
    occurs later in a separate, delayed self-funded shielded transaction.
 
@@ -245,10 +248,12 @@ When a funded wallet chooses to register a reusable 79-byte short PQ receiver:
 
 1. Wait a random delay of 10 to 100 blocks (~4 to 42 minutes at ZIP 218's
    25-second spacing [^zip-0218]) after the funding note confirms.
-2. Construct a dedicated NU9 Ironwood Variant 2 bundle [^opaque-payloads] with
-   fixed `1,690`-byte payloads containing $1 \le k \le 8$ sorted `ZKR1` actions
-   (`"ZKR1"(4) || ek(1,568) || 0x00^118`) and zero payment outputs to the
-   registrant.
+2. Construct a dedicated NU9 Hinoki Ironwood Variant 1 `(4, 1)`
+   `IronwoodJoinSplit` bundle [^opaque-payloads] with fixed `1,690`-byte
+   per-output payloads containing $1 \le k \le 8$ sorted `ZKR1` outputs
+   (`"ZKR1"(4) || ek(1,568) || 0x00^118`) across `2×2` or `5×5` payment
+   JoinSplits (any unused padding outputs carrying uniform dummy payloads) and
+   zero payment outputs to the registrant.
 3. Continue using `req-pqek` payment requests until the registration block
    reaches confirmation depth. Distinguish *rank confirmation finality*
    (`FINALITY_DEPTH_BLOCKS = 1,000` confirmations of the registration block
@@ -274,9 +279,9 @@ When a funded wallet chooses to register a reusable 79-byte short PQ receiver:
 
 ## Normative wallet privacy rules
 
-1. A wallet MUST NOT include a `ZKR1` registration action for a recipient's
+1. A wallet MUST NOT include a `ZKR1` registration output for a recipient's
    $\underline{\mathsf{ek}}$ inside a transaction that pays that recipient.
-2. A wallet MUST NOT embed a permanent `ZKR1` registration action inside a
+2. A wallet MUST NOT embed a permanent `ZKR1` registration output inside a
    gift-sweep transaction.
 3. A wallet SHOULD NOT fund self-registrations from transparent UTXOs when
    shielded funds are available.
@@ -298,11 +303,12 @@ permanent PIR server memory whenever a static 79-byte QR code is unnecessary.
 Self-funded `ZKR1` registration keeps the ecosystem stack small and avoids
 extra anti-abuse, token, or relay infrastructure. With `req-pqek` handling
 immediate zero-balance onboarding and ZIP 317 pricing a solo self-funded
-`ZKR1` registration (a 2-action tx: funding/change plus registration) at `10`
+`ZKR1` registration (one `2×2` payment JoinSplit: funding/change plus
+registration) at `10`
 logical actions (`10,000` zatoshis under ZIP 2009's `1,000` zat/LA or `50,000`
-zatoshis under currently active ZIP 317's `5,000` zat/LA; `5 LA` incremental
-per `ZKR1` action; `40 LA` for an 8-action bundle, or `45 LA` with a
-funding/change action), funding registration from a user's own shielded balance
+zatoshis under currently active ZIP 317's `5,000` zat/LA; `5` marginal LA
+per `ZKR1` output; `40 LA` for 8 outputs excluding shape padding, or `50 LA`
+across two `5×5` JoinSplits with change/padding), funding registration from a user's own shielded balance
 avoids introducing third-party operator trust boundaries.
 
 
@@ -323,7 +329,7 @@ avoids introducing third-party operator trust boundaries.
 
 `req-pqek` payment requests (and direct full-key hybrid addresses) require only
 wallet support for ZIP 321 [^zip-0321] and hybrid note encryption [^hybrid-mlkem1024] riding on
-Opaque Action Payloads for Ironwood [^opaque-payloads]; they work at outset
+Opaque Output Payloads for Ironwood [^opaque-payloads] (Hinoki Variant 1 `(4, 1)` `IronwoodJoinSplit`); they work at outset
 with zero registry or PIR infrastructure. Self-funded `ZKR1` registration
 becomes usable once optional PKI Registry PIR (`/registry/v1`, [^pki-pir]) is
 deployed on the target network.
@@ -374,7 +380,7 @@ registration encoding are implemented in `ironwood-shared` in Draft PR #498 of
 
 [^zip-0324]: [ZIP 324: URI-Encapsulated Payments](zip-0324.rst)
 
-[^opaque-payloads]: [Draft ZIP: Opaque Action Payloads for Ironwood](https://github.com/zcash/zips/pull/1605)
+[^opaque-payloads]: [Draft ZIP: Opaque Output Payloads for Ironwood](https://github.com/zcash/zips/pull/1605)
 
 [^hybrid-mlkem1024]: [Draft ZIP: Hybrid ML-KEM-1024 Note Encryption for Ironwood](draft-ford-ironwood-hybrid-mlkem1024.md)
 
