@@ -157,8 +157,9 @@ Remaining privacy boundaries:
 * Interoperable hybrid payments in the Ironwood pool using fixed `1,690`-byte
   entries in Opaque Output Payloads for Ironwood [^opaque-payloads] and no other consensus change.
 * Hybrid note confidentiality against an adversary that knows hybrid receivers and
-  can compute Pallas discrete logarithms, with Kemeleon § 5.1 payloads
-  indistinguishable from uniform dummy payloads among conforming wallets.
+  can compute Pallas discrete logarithms, with Kemeleon § 5.1 payloads (except
+  static `tag_0` first-contact tags) indistinguishable from uniform dummy
+  payloads among conforming wallets.
 * Deterministic per-diversifier ML-KEM-1024 derivation from the Hinoki
   (PQ Ironwood) post-key-switch payment FVK (supporting payment-FVK viewing
   and a 96-byte UIVK item without using the pre-switch viewing key), with seed
@@ -620,13 +621,40 @@ Per [^kemeleon-02] § 6.2–6.3:
   outputs before broadcast and avoid exposing fine-grained timing. Every retry
   MUST run fresh `ML-KEM.Encaps` with fresh `m` (never reuse a rejected `c`).
 
-## Key anonymity
+## Indistinguishability from random bytes
 
-Composite unlinkability requires IND-CCA security, ML-KEM-1024 key anonymity
-(proven for round-3 Kyber in [^mx-2023] after [^gmp-2022] and assumed for FIPS
-203), and Kemeleon § 5.1 Module-LWE uniformity [^kemeleon-02]. Reusing `tag_0`
-across repeated first-contact payments to one address links those payments
-(see [^payment-discovery] Open Issues).
+For conforming Variant 1 outputs with honestly generated keys,
+`Kemeleon.EncodeCtxtR` ([^kemeleon-02] § 5.1) encodes `payload[0..1658]` to be
+computationally indistinguishable from uniform random bytes under Module-LWE.
+This follows from the Kemeleon reduction in [^gsv-2024] (§ 2.4) together with
+the round-3 Kyber proofs in [^mx-2023] (after [^gmp-2022]), assumed to carry
+over to FIPS 203 ML-KEM-1024 as in [^gsv-2024]. Senders resample the same
+reserved values (a `"ZKR1"` prefix or an all-zero tag) when generating both
+hybrid and dummy payloads, so avoiding those values does not help an observer
+tell them apart.
+
+For the 32-byte tag (`payload[1658..1690]`), `change_tag_k` and bilateral
+`tag_c` [^payment-discovery] are indistinguishable from uniform random non-zero
+32-byte strings assuming secret keys, fresh counters, and BLAKE2b PRF security.
+Static `tag_0`, however, can be computed by anyone who knows the receiver
+`(d, pk_d, D)`, so first-contact `tag_0` payloads are distinguishable from
+dummy payloads and link repeated payments to the same address (see
+[Open Issues]).
+
+## Key privacy
+
+Because `encoded_ct` is indistinguishable from random bytes, it reveals nothing
+about the recipient's key to a passive observer, and pseudorandom tags
+(`change_tag_k`, `tag_c`) preserve that privacy. Static `tag_0` breaks key
+privacy whenever the receiver is known (see [Open Issues]). Pairing Pallas ECDH
+with ML-KEM-1024 in parallel gives hybrid confidentiality only; payload
+uniformity and key privacy rest on ML-KEM and Module-LWE alone.
+
+A single ML-KEM ciphertext has multiple valid Kemeleon encodings that all
+decapsulate to the same shared secret `ss`. Hashing the exact `1,690`-byte
+payload via `entry_hash` into `K` and `ock'` ensures that changing the
+encoding or tag derives independent keys and fails AEAD authentication. A
+formal proof of this composite construction is left as future work.
 
 ## Outgoing cipher key and the fixed nonce
 
@@ -778,6 +806,8 @@ required.
 [^fips-203]: [NIST FIPS 203: Module-Lattice-Based Key-Encapsulation Mechanism Standard. August 2024.](https://doi.org/10.6028/NIST.FIPS.203)
 
 [^kemeleon-02]: [Felix Günther, Douglas Stebila, and Shannon Veitch. "Kemeleon Encodings", draft-irtf-cfrg-kemeleon-02. July 2026.](https://www.ietf.org/archive/id/draft-irtf-cfrg-kemeleon-02.html)
+
+[^gsv-2024]: [Felix Günther, Douglas Stebila, and Shannon Veitch. "Obfuscated Key Exchange." ACM CCS 2024 (full version, § 2.4).](https://eprint.iacr.org/2024/1086)
 
 [^gmp-2022]: [Paul Grubbs, Varun Maram, and Kenneth G. Paterson. "Anonymous, Robust Post-Quantum Public Key Encryption." EUROCRYPT 2022.](https://doi.org/10.1007/978-3-031-07082-2_15)
 
