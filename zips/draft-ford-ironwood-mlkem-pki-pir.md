@@ -90,8 +90,8 @@ Companion payment discovery specification
 : The companion draft ZIP specifying Payment Discovery PIR
   (`ironwood-discovery-pir/v1`, `/discovery/v1`, fixed `1,690`-byte payloads
   with `encoded_ct(1,658) || tag(32)` using Kemeleon § 5.1 rejection sampling
-  [^kemeleon-02] and mandatory discovery tags for direct trial-decryption
-  compatibility), `4k8` bucket-row segment tables, Enhance PIR handoff,
+  [^kemeleon-02] and opt-in discovery tags for PIR-enabled receivers), `4k8`
+  bucket-row segment tables, Enhance PIR handoff,
   post-key-switch payment-FVK-rooted per-diversifier ML-KEM-1024 derivation,
   and offline seed
   restoration with the normative 10-address gap window [^payment-discovery].
@@ -116,8 +116,8 @@ chain-derived public key registry and single-server Private Information
 Retrieval (PIR) lookup protocol (`/registry/v1`) riding on the fixed
 `1,690`-byte Opaque Output Payloads for Ironwood [^opaque-payloads] (Hinoki
 Ironwood variant 1 `(4, 1)` `IronwoodJoinSplit`, carrying a `1,658`-byte
-compact Kemeleon § 5.1 ciphertext plus a mandatory `32`-byte discovery tag for
-payments [^hybrid-mlkem1024]):
+compact Kemeleon § 5.1 ciphertext plus a `32`-byte tag slot for payments
+[^hybrid-mlkem1024]):
 
 * **Chain-derived ek-only publication (ZKR1).** Registration outputs carry
   `"ZKR1"(4) || ek(1,568) || 0x00^118` (`1,690` bytes) inside
@@ -375,7 +375,7 @@ account's Bonsai key), a legacy (pre-switch) ZIP 316 UFVK alone does NOT supply
 it: auditors, watch-only wallets, and hardware-wallet companion apps MUST be
 provisioned with the post-key-switch payment FVK to derive every external and
 internal `ek` and `dk`; incoming-only watchers carrying the explicitly exported
-96-byte hybrid Ironwood UIVK item `dk_ext || ivk_ext || kem_ivk_root_0`
+97-byte hybrid Ironwood UIVK item `scheme || dk_ext || ivk_ext || kem_ivk_root_0`
 [^hybrid-mlkem1024] derive every external `(d_j, pk_{d,j}, ek_{0,j})` and its
 registration digest without learning `nk`, `ovk`, or internal keys. Each
 registered `ek` is the standard 1,568-byte FIPS 203 encapsulation key passing
@@ -400,9 +400,11 @@ The 79-byte short PQ receiver payload is:
 | 4 | `rank_index` | `u32` (LE) | Canonical zero-based registry rank of $\underline{\mathsf{ek}}$. |
 
 Short PQ receivers MUST be carried under a registered ZIP 316 Unified Address
-receiver typecode (TBD; provisional `0x05` / `PQHybridIronwood` is currently
-unassigned in ZIP 316 and is NOT assigned unilaterally here—see [Open Issues])
-as the normative target encoding so legacy wallets fail closed rather than
+receiver typecode (provisional `0x05` / `PQHybridIronwood` in
+[^hybrid-mlkem1024], sole item of a Revision 2 shielded-only Unified Address,
+carrying a dedicated 1-byte `scheme` at offset `43` for an 80-byte item
+`d || pk_d || scheme || digest || rank_index` distinct from inline schemes
+`0x00` and `0x01`; see [Open Issues]) so legacy wallets fail closed rather than
 downgrading to ECDH-only encryption. Standalone Bech32m encodings (`upq`,
 `utestpq`, `uregtestpq`) are temporary prototype and regtest encodings only and
 MUST NOT be used as the final mainnet address format. When rendered as a static
@@ -438,8 +440,8 @@ Key registrations are carried in non-coinbase NU9 Hinoki Ironwood Variant 1
 `bundleVariant = 1`, branch ID `0x3d9f4c21`), where every JoinSplit output
 carries a fixed `1,690`-byte entry in `vOpaquePayloads` in JoinSplit-then-output
 order with no bundle-level length prefix (matching compact Kemeleon § 5.1
-`1,658`-byte ciphertexts plus `32`-byte mandatory discovery tags in
-[^hybrid-mlkem1024]; unpaired spends such as inputs `2..9` of a `10×2`
+`1,658`-byte ciphertexts plus `32`-byte tag slots in [^hybrid-mlkem1024];
+unpaired spends such as inputs `2..9` of a `10×2`
 `KeySwitch10x2` JoinSplit emit no outputs or payloads). Each registration
 output encodes one key:
 
@@ -757,8 +759,8 @@ NU9 account and lets watch-only wallets, auditors, and hardware-wallet
 companion apps that import the post-key-switch payment FVK view all hybrid and
 ordinary post-switch activity (a legacy pre-switch UFVK alone does not supply
 `raw_fvk`, because `raw_fvk` commits to the account's Bonsai key), while
-supporting incoming-only viewing through the explicitly exported 96-byte hybrid
-Ironwood UIVK item (`dk_ext || ivk_ext || kem_ivk_root_0`). Because each
+supporting incoming-only viewing through the explicitly exported 97-byte hybrid
+Ironwood UIVK item (`scheme || dk_ext || ivk_ext || kem_ivk_root_0`). Because each
 external diversifier index $j$ produces an independent `ek_{0,j}`, wallets can
 register independent short PQ receivers without cross-address linkability. The
 trade-off is that ECDH-only downgrade refusal relies on tracking hybrid
@@ -889,8 +891,8 @@ bound remains an open operational question (see [Open Issues]).
   the pre-switch viewing key), disclosure of `raw_fvk` grants both ordinary
   post-switch and ML-KEM decryption for the account, whereas a legacy
   pre-switch UFVK alone supplies neither; incoming-only delegates SHOULD
-  receive the explicitly exported 96-byte hybrid Ironwood UIVK item
-  (`dk_ext || ivk_ext || kem_ivk_root_0`) rather than `raw_fvk`.
+  receive the explicitly exported 97-byte hybrid Ironwood UIVK item
+  (`scheme || dk_ext || ivk_ext || kem_ivk_root_0`) rather than `raw_fvk`.
 * **Downstream KEM anonymity.** Because $\underline{\mathsf{ek}}$ is public
   on-chain, the companion hybrid note-encryption scheme MUST ensure ciphertext
   key-privacy and uniformity (via Kemeleon § 5.1 [^kemeleon-02] in
@@ -980,10 +982,11 @@ constructed by `make_valid_ek(1)` where 12-bit coefficient pairs use
   ZIP 316 [^zip-0316] currently assigns receiver typecodes `0x00` through
   `0x04`; provisional typecode `0x05` (`PQHybridIronwood`) is **unassigned**
   and MUST NOT be assigned unilaterally by this draft. Coordinate formal
-  ZIP 316 registration for the 79-byte short PQ receiver (and full-key hybrid
-  receiver / 96-byte hybrid UIVK item in [^hybrid-mlkem1024]), including rules
-  preventing co-inclusion with legacy ECDH-only Ironwood receivers in the same
-  Unified Address.
+  ZIP 316 registration for typecode `0x05` covering a dedicated short-receiver
+  scheme byte for the 79-byte short PQ receiver payload (80-byte item
+  `d || pk_d || scheme || digest || rank_index`) alongside inline schemes
+  `0x00` and `0x01` and the 97-byte hybrid UIVK item in [^hybrid-mlkem1024],
+  retaining the sole-item rule in Revision 2 shielded-only Unified Addresses.
 * **PIR profile agility.** Specify how a future PIR profile or registration
   version (`ZKR2`) activates at an explicit block height without invalidating
   existing `"final"` v1 tables.
