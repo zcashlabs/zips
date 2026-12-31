@@ -146,19 +146,6 @@ Remaining privacy boundaries:
   creates a normal shielded spend unlinkable on chain without `nk` (subject
   only to timing and amount correlation).
 
-## Viewing key capabilities
-
-| Holder of | Hybrid external | Hybrid internal (change) | Refused / classical | Sent (`outCiphertext`) | Authorize spends |
-| --- | --- | --- | --- | --- | --- |
-| Seed, or NU9 account spending keys | Yes | Yes | Yes | Yes | Yes |
-| Ironwood FVK (96 B `raw_fvk`) | Yes | Yes | Yes | Yes | No |
-| Hybrid Ironwood UIVK item (97 B) | Yes | No | External only | No | No |
-| Ironwood IVK (64 B) | No | No | Scope only | No | No |
-| `ovk` (external) | No | No | No | External payments* | No |
-| `ovk_internal` | No | Change only* | No | Change* | No |
-
-`*` Given the JoinSplit output and (for hybrid outputs) its `1,690`-byte payload or `ZTxIdIrnPaylLeaf` digest. `raw_fvk` derives both `kem_ivk_root_0` and `kem_ivk_root_1`; the hybrid UIVK item is a separate, explicit export from `raw_fvk` exposing only `scheme || dk_ext || ivk_ext || kem_ivk_root_0` (no `nk`, `ovk`, or internal change). Viewing keys exported before NU9 do not supply `raw_fvk` and cannot view NU9 or hybrid payments.
-
 
 # Requirements
 
@@ -602,11 +589,12 @@ normal scanning $O(1)$ per output for PIR wallets, while restoring from seed
 without stored state uses the 10-address recovery gap window aligned with ZIP
 333 [^zip-0333].
 
-| Choice | Scan cost (no PIR / PIR) | Viewing key export | Linkability | ECDH-only refusal | Restore |
-| --- | --- | --- | --- | --- | --- |
-| This ZIP (FVK, per-diversifier) | $O(1)$ w/ tag ($O(D)$ blind) / $O(1)$ | NU9 Ironwood FVK; 97 B UIVK | Unlinkable | Stateful / policy | Gap `10` |
-| 1 shared KEM key per account | 1 decaps/acct | NU9 Ironwood FVK; 97 B UIVK | Within acct | Stateful / policy | Stateless |
-| Xiphos from FVK [^full-pq-privacy] | 1 decaps/acct | NU9 Ironwood FVK; 97 B UIVK | Unlinkable | Stateful / policy | Stateless |
+Sharing a single ML-KEM-1024 key per account would avoid the recovery gap
+window and keep blind scanning to one decapsulation per output, but would link
+all receivers belonging to the same account. A natively diversifiable scheme
+such as Xiphos [^full-pq-privacy] achieves unlinkable receivers with flat
+scanning cost and stateless restore, and can be adopted inside the same
+1,690-byte payload format once standardized.
 
 ## Kemeleon § 5.1 rejection sampling
 
@@ -617,17 +605,10 @@ force wallets to attach throwaway encapsulations to non-hybrid outputs.
 Kemeleon § 5.1 (`1,658` bytes plus a `32`-byte tag = `1,690` bytes) eliminates
 throwaway encapsulations and saves `262` bytes over non-rejecting Kemeleon § 4
 (`1,952` bytes). That keeps the ZIP 317 payload add-on at `+4` logical actions
-per output (`ceil(1690 / 500) = 4`) and preserves `4`-slot `4k8` row packing in
-[^payment-discovery] (`4 * 1,858 = 7,432 <= 8,192` bytes), at the cost of
-`1.75` expected encapsulation attempts and constant-time 11,982-bit arithmetic.
-
-| Variant | Ciphertext | Tag | Total | Success | ZIP 317 payload LA | Discovery `4k8` slots/row |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Raw FIPS 203 (needs throwaway) | 1,568 B | 32 B | 1,600 B | 1.00 | +4 | 4 (`1,120` B pad) |
-| **Kemeleon § 5.1 (this ZIP)** | **1,658 B** | **32 B** | **1,690 B** | **~0.57** | **+4** | **4 (`760` B pad)** |
-| Kemeleon § 4 (non-rejecting) | 1,920 B | 32 B | 1,952 B | 1.00 | +4 | 3 (`2,132` B pad)* |
-
-`*` At `1,952` B, `DiscoveryEntry` is `2,120` B (`4 * 2,120 > 8,192`), cutting `4k8` row capacity by 25%.
+per output (`ceil(1690 / 500) = 4`) and fits 4 entries per 8,192-byte PIR row
+in [^payment-discovery] (`4 * 1,858 = 7,432 <= 8,192` bytes, whereas Kemeleon
+§ 4's `2,120`-byte entries reduce row capacity to 3), at the cost of `1.75`
+expected encapsulation attempts and constant-time 11,982-bit arithmetic.
 
 ### Encapsulation key encoding note (`Kemeleon.EncodeEkR`)
 
