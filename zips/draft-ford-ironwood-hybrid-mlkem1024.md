@@ -232,6 +232,13 @@ layout `encoded_ct || tag`:
 * `CHANNEL_GAP_WINDOW = 20` (lookahead and skipped-counter window per `tag_c` channel and for `change_tag_k`)
 * `MAX_ENCAPS_ATTEMPTS = 64` (Kemeleon § 5.1 encapsulation retry ceiling)
 * `HybridContext = "ironwood-hybrid-mlkem1024-v1"`
+* `genesis_hash` (32 bytes): the network genesis block hash in internal
+  `SHA256d` block-header wire byte order (matching `hashPrevBlock`,
+  byte-reversed from RPC/explorer display hex [^protocol-networks]):
+  * Mainnet: `08ce3d9731b000c08338455c8a4a6bd05da16e26b11daa1b917184ece80f0400`
+  * Testnet: `382c4a332661c7ed0671f32a34d724619f086c61873bce7c99859dd9920aa605`
+  * Regtest: the 32-byte internal `SHA256d` wire-order hash of the configured
+    Regtest genesis block.
 
 | Personalization (16 B) | Out | Use |
 | --- | ---: | --- |
@@ -385,8 +392,9 @@ any issued internal indices within `RECOVERY_GAP_WINDOW`).
 
 Every hybrid output populates the 32-byte slot `payload[1658..1690]` according
 to the receiver's delivery scheme. All structured tag derivations below use the
-32-byte network genesis hash $\underline{\mathsf{genesis\_hash}}$ in protocol
-byte order and `ek` digest $\underline{\mathsf{D}}$ matching [^pki-pir].
+32-byte $\underline{\mathsf{genesis\_hash}}$ defined in [Constants] (internal
+`SHA256d` wire byte order) and `ek` digest $\underline{\mathsf{D}}$ matching
+[^pki-pir].
 
 ### Standard external receivers (scheme `0x00`)
 
