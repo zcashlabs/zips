@@ -132,7 +132,12 @@ Remaining privacy boundaries:
   hybrid receivers (scheme `0x00`) carry 32 random bytes in `payload[1658..1690]`,
   preserving unlinkability even across repeated payments to the same address.
   Receivers opting into PIR discovery (scheme `0x01`) link repeated
-  first-contact payments via static `tag_0` until senders advance to `tag_c`.
+  first-contact payments via static `tag_0` until stateful senders advance to
+  `tag_c` (stateless senders without retained or recovered channel state fall
+  back to `tag_0`). Because `channel_secret` derives from the first-contact
+  note key `K_0`, any holder of the sender's `ovk` or the recipient's external
+  UIVK can compute `channel_secret` and link subsequent `tag_c` payments on
+  that channel.
 * **Bundle visibility and payload uniformity.** Among conforming wallets, every
   Variant 1 `(4, 1)` `IronwoodJoinSplit` hybrid output carries a 1,658-byte compact Kemeleon § 5.1 ciphertext plus
   32-byte tag (`1,690` B), and non-hybrid outputs (including padding) carry `1,690` uniform random bytes.
@@ -214,6 +219,7 @@ layout `encoded_ct || tag`:
 * `DISCOVERY_LOOKUP_LEN = 16` (leading predictable PIR lookup prefix `tag[0..16]`)
 * `KEM_DERIVATION_VERSION = 0x01`, `SCOPE_EXTERNAL = 0x00`, `SCOPE_INTERNAL = 0x01`
 * `RECOVERY_GAP_WINDOW = 10` (ZIP 333 external window $W_{\text{external}} = 10$ [^zip-0333])
+* `CHANNEL_GAP_WINDOW = 20` (lookahead and skipped-counter window per `tag_c` channel and for `change_tag_k`)
 * `MAX_ENCAPS_ATTEMPTS = 64` (Kemeleon § 5.1 encapsulation retry ceiling)
 * `HybridContext = "ironwood-hybrid-mlkem1024-v1"`
 
@@ -287,7 +293,10 @@ verify it parses canonically. Carried as the sole item of a Revision 2 UIVK
 this item is a separate, explicit export from `raw_fvk` (ordinary UFVK encoding
 and UFVK-to-UIVK conversion do not produce it). It derives all external hybrid
 receivers, `dk_{0,j}`, and `tag_0` without exposing `nk`, `ovk`, or
-`kem_ivk_root_1` (formal typecode registration in [Open Issues]).
+`kem_ivk_root_1` (formal typecode registration in [Open Issues]). Because the
+UIVK decrypts incoming external first-contact notes and learns `K_0`, it can
+also derive `channel_secret` and watch subsequent `tag_c` payments on those
+external channels.
 
 ### Self-change discovery tag key and outgoing viewing keys
 
@@ -335,8 +344,10 @@ Parsers MUST require at least 44 bytes (43-byte `address` plus 1-byte
 `0x01`, and preserve unrecognized scheme bytes (`0x02..=0xFF`) opaquely without
 imposing a length on `scheme_data`. Every conforming sending wallet, including
 non-PIR wallets that only issue scheme `0x00` addresses, MUST support paying
-both scheme `0x00` and scheme `0x01` receivers (computing `tag_0` and `tag_c`
-for scheme `0x01` without needing to implement PIR itself). Senders MUST refuse
+both scheme `0x00` and scheme `0x01` receivers (computing `tag_0` on first
+contact or when stateless, and SHOULD compute bilateral `tag_c` on subsequent
+payments when local or `ovk`-recovered channel state is available, without
+needing to implement PIR itself). Senders MUST refuse
 to pay any unrecognized scheme and MUST NOT fall back to scheme `0x00` or
 ECDH-only encryption.
 
@@ -375,8 +386,10 @@ discovery tag state is maintained for scheme `0x00` payments.
 
 Every conforming sending wallet, including non-PIR wallets that only issue
 scheme `0x00` addresses, MUST support paying scheme `0x01` receivers by
-computing `tag_0` on first contact and `tag_c` on subsequent payments, without
-needing to implement PIR itself. For the initial payment to a scheme `0x01`
+computing `tag_0` on first contact (and as a stateless fallback when no channel
+state is locally stored or recovered via `ovk`) and SHOULD emit `tag_c` on
+subsequent payments when channel state is available, without needing to
+implement PIR itself. For an initial or stateless payment to a scheme `0x01`
 receiver $(\underline{\mathsf{d}}, \underline{\mathsf{pk\_d}}, \underline{\mathsf{ek}})$,
 senders MUST set `tag = tag_0`:
 
@@ -396,11 +409,12 @@ sender either retains it or recovers it from `outCiphertext` via `ovk`
 
 $$\underline{\mathsf{channel\_secret}} = \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwChanSec1"},\; \underline{\mathsf{K}}_0)$$
 
-For each follow-up payment along that channel, a stateful sender MUST assign a
-strictly increasing 64-bit counter $c \ge 1$ (encoded as 8-byte little-endian
-$c_{\text{u64 LE}}$), compute the new output's extracted note commitment
-$\underline{\mathsf{cmx}}$ first, and derive `tag_c` as a 16-byte predictable
-lookup prefix concatenated with a 16-byte commitment-bound suffix:
+For each follow-up payment along that channel, a stateful sender with local or
+`ovk`-recovered channel state SHOULD assign a strictly increasing 64-bit
+counter $c \ge 1$ (encoded as 8-byte little-endian $c_{\text{u64 LE}}$),
+compute the new output's extracted note commitment $\underline{\mathsf{cmx}}$
+first, and derive `tag_c` as a 16-byte predictable lookup prefix concatenated
+with a 16-byte commitment-bound suffix:
 
 $$\begin{aligned}
 \mathsf{lookup}_c &= \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \text{"zcash/ironwood/discovery/v1/channel\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{channel\_secret}} \mathbin{\|} c_{\text{u64 LE}})[0..16] \\
@@ -409,9 +423,31 @@ $$\begin{aligned}
 \end{aligned}$$
 
 The sender writes `tag_c` into `payload[1658..1690]` before computing
-`entry_hash` and the new output's note key `K`. Recipients watching an open
-channel precompute `lookup_c` in advance and verify all 32 bytes of `tag_c`
-against `cmx` in constant time before decapsulating.
+`entry_hash` and the new output's note key `K`. Counter and channel rules:
+
+* **Counter monotonicity and rollback.** Senders emitting `tag_c` MUST NOT
+  reuse a counter $c$ across two transactions that could both be mined, MUST
+  persist reserved counters (or pending transaction IDs and expiry heights)
+  before broadcast so restarts and unmined transactions do not collide, MUST
+  stay within `CHANNEL_GAP_WINDOW = 20` of the highest mined counter (counters
+  `1..=20` before the first mined follow-up), and MUST discard channel state
+  from reorged-out blocks on chain rollback before building new payments. A
+  stateless sender lacking local or `ovk`-recovered channel state (for example,
+  a transparent-funded send omitting `ovk`) MUST fall back to `tag_0`.
+* **Multiple channels per address.** An address can hold multiple concurrent
+  channels (one per decrypted `tag_0` payment). When restoring channel state
+  via `ovk`, a sender selects its most recent mined `tag_0` payment to that
+  address as the active channel anchor.
+* **Recipient lookahead and `tag_0`-flooding bounds.** Recipients watching an
+  open channel precompute `lookup_c` for the next `CHANNEL_GAP_WINDOW = 20`
+  counters past the highest seen counter (`1..=20` initially) plus up to `20`
+  skipped counters (evicting the oldest skipped counter if more than `20` are
+  outstanding), and verify all 32 bytes of `tag_c` against `cmx` in constant
+  time before decapsulating. To bound `tag_0`-flooding denial-of-service from
+  unauthenticated dust outputs sent to a published scheme `0x01` address,
+  recipients SHOULD enforce a bounded, evictable channel-watch capacity (for
+  example, requiring a minimum value threshold or LRU eviction of inactive
+  channels) and rely on full scanning to recover payments on evicted channels.
 
 ### Self-change tag (`change_tag_k`)
 
@@ -503,9 +539,10 @@ Sender rules:
   output).
 * MUST support paying both scheme `0x00` and scheme `0x01` receivers
   ([Discovery tags]): fill `payload[1658..1690]` with 32 random bytes for
-  scheme `0x00`, and compute `tag_0` (first contact) and `tag_c` (stateful
-  follow-up payments) for scheme `0x01`, even if the sending wallet only issues
-  scheme `0x00` addresses and does not implement PIR itself.
+  scheme `0x00`, compute `tag_0` on first contact (or when stateless) for
+  scheme `0x01`, and SHOULD compute `tag_c` on subsequent payments when local
+  or `ovk`-recovered channel state is available, even if the sending wallet
+  only issues scheme `0x00` addresses and does not implement PIR itself.
 * MUST draw fresh secret CSPRNG randomness for each encapsulation attempt,
   Kemeleon § 5.1 encoding step, and uniform dummy payload.
 * MUST NOT encrypt the same note, payload, and context twice with different
@@ -833,8 +870,12 @@ required.
   personalization (`"Zcash_IrnJSplOck"`) and input order
   (`ovk_use || rho || cmx || ephemeralKey`) used in [Note encryption], matching
   `zakura-core/common` pull request #1456 and [^hybrid-delivery].
-* **Final identifiers and refusal policy.** Finalize `HybridContext` and
-  BLAKE2b personalizations upon ZIP assignment, and define default hybrid-only
+* **Final identifiers, `channel_secret` key separation, and refusal policy.**
+  Finalize `HybridContext` and BLAKE2b personalizations upon ZIP assignment,
+  evaluate whether `channel_secret` should remain derived from `K_0` (enabling
+  `ovk`-based seed recovery of channels at the cost of reusing the AEAD key
+  input and exposing `tag_c` linkability to `ovk`/UIVK holders) or move to a
+  domain-separated sibling KDF output, and define default hybrid-only
   diversifier refusal policies for existing accounts sharing an Ironwood full
   viewing key.
 * **PCZT, hardware signers, and KEM migration.** Specify PCZT opaque-payload
