@@ -546,7 +546,7 @@ non-conforming senders).
 
 Per ZIP 307 [^zip-0307], compact 52-byte scanning omits Poly1305 and yields
 candidates only. Wallets MUST NOT credit balance or grant coinbase exemption
-from block position alone. Confirm every candidate on the full transaction (or via Enhance PIR [^payment-discovery])
+from block position alone. Confirm every candidate on the full transaction
 (coinbase status, height, memo, Poly1305 tag). Failed Poly1305 authentication
 rejects the candidate outright (never credited or shown as refused).
 
@@ -603,21 +603,18 @@ on a single output (error rate $\approx 2 \times 10^{-7}$ due to `Compress_11`
 preimage bias modulo $3{,}329$; see [^kemeleon-02] § 2), which would otherwise
 force wallets to attach throwaway encapsulations to non-hybrid outputs.
 Kemeleon § 5.1 (`1,658` bytes plus a `32`-byte tag = `1,690` bytes) eliminates
-throwaway encapsulations and saves `262` bytes over non-rejecting Kemeleon § 4
-(`1,952` bytes). That keeps the ZIP 317 payload add-on at `+4` logical actions
-per output (`ceil(1690 / 500) = 4`) and fits 4 entries per 8,192-byte PIR row
-in [^payment-discovery] (`4 * 1,858 = 7,432 <= 8,192` bytes, whereas Kemeleon
-§ 4's `2,120`-byte entries reduce row capacity to 3), at the cost of `1.75`
-expected encapsulation attempts and constant-time 11,982-bit arithmetic.
+throwaway encapsulations, fits the `1,690`-byte opaque payload of
+[^opaque-payloads], and saves `262` bytes over non-rejecting Kemeleon § 4
+(`1,952` bytes), keeping the ZIP 317 payload add-on at `+4` logical actions per
+output (`ceil(1690 / 500) = 4`) at the cost of `1.75` expected encapsulation
+attempts and constant-time 11,982-bit arithmetic.
 
 ### Encapsulation key encoding note (`Kemeleon.EncodeEkR`)
 
 Raw 1,568-byte FIPS 203 `ek` is kept instead of 1,530-byte `Kemeleon.EncodeEkR`
-([^kemeleon-02] § 5.1) because `ek` appears only in explicitly typed receivers,
-`req-pqek` URIs [^pq-onboarding], and `"ZKR1"` registrations [^pki-pir]—never
-disguised as uniform bytes. This keeps 1-shot keygen without rejection loops
-and leaves PKI PIR row packing unchanged (`5 * 1,604 = 8,020 <= 8,192` B;
-`1,530` B still fits at most 5 entries).
+([^kemeleon-02] § 5.1) because `ek` appears only in explicitly typed addresses
+rather than disguised as uniform on-chain bytes. Keeping raw `ek` preserves
+single-shot key generation without rejection loops.
 
 ### Deterministic encoding applicability (`draft-irtf-cfrg-kemeleon-02` § 5.2)
 
@@ -879,8 +876,6 @@ required.
 [^pki-pir]: [Draft ZIP: On-Chain ML-KEM-1024 Key Registry and PIR Lookup for Ironwood](draft-ford-ironwood-mlkem-pki-pir.md)
 
 [^payment-discovery]: [Draft ZIP: Private Payment Discovery PIR, Bucket-Row Segments, and Seed Recovery for Ironwood](draft-ford-ironwood-mlkem-payment-discovery-pir.md)
-
-[^pq-onboarding]: [Draft ZIP: Zero-Balance Post-Quantum Onboarding and Self-Funded Key Registration](draft-ford-pq-onboarding.md)
 
 [^full-pq-privacy]: [Draft ZIP: Full Post-Quantum Privacy. Jack Grigg. Branch draft-str4d-full-pq-privacy of zcash/zips.](https://github.com/zcash/zips/tree/draft-str4d-full-pq-privacy)
 
