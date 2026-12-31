@@ -56,7 +56,7 @@ KEM incoming root (`kem_ivk_root_scope`)
 
 Discovery tag
 
-: A mandatory 32-byte (256-bit) non-zero pseudorandom tag carried in bytes
+: A mandatory 32-byte (256-bit) pseudorandom tag carried in bytes
   `1658..1690` of every hybrid payment's fixed `1,690`-byte opaque payload
   (including self-change) so that the recipient can retrieve its Kemeleon § 5.1
   ciphertext and compact action fields privately via PIR without scanning
@@ -284,8 +284,8 @@ modulo $q = 3{,}329$, hybrid outputs encode their ciphertext with Kemeleon
 making genuine hybrid ciphertexts computationally indistinguishable from uniform
 bytes under Module-LWE. Non-hybrid outputs (classical ECDH-only payments,
 padding, and zero-value dummies) therefore carry `1,690` fresh CSPRNG uniform
-random bytes (excluding the `"ZKR1"` leading magic and an all-zero trailing
-32-byte tag), requiring no throwaway ML-KEM encapsulation.
+random bytes, requiring no throwaway ML-KEM encapsulation and no reserved
+prefix or tag values.
 
 ## Prefix-free uniform payloads, mandatory tags, and shared anonymity set
 
@@ -300,8 +300,9 @@ directly. Under the `+4` additional logical-action payload fee per output of
 PIR and non-PIR
 payments share one exact `1,690`-byte anonymity set. Optional `ZKR1` key
 registrations use `"ZKR1"(4) || ek(1,568) || 0x00^118` [^pki-pir] inside the
-same fixed `1,690`-byte slot; discovery indexers skip every `"ZKR1"`-prefixed
-entry (including malformed `"ZKR1"` entries).
+same fixed `1,690`-byte slot; discovery indexers carry all Variant 1
+`1,690`-byte outputs uniformly without skipping `"ZKR1"` prefixes or all-zero
+tags, avoiding any sender-side value reservations.
 
 ## Scope-salted placement and duplicate-tag preservation
 
@@ -417,7 +418,7 @@ with no cleartext type prefix:
 | --- | --- | ---: | --- |
 | `0..1498` | `r` | 1,498 | Kemeleon § 5.1 `VectorEncodeR(u, 4)` (11,981-bit big-endian integer, top 3 bits of byte `0` randomized) [^kemeleon-02] |
 | `1498..1658` | `c_2` | 160 | `ByteEncode_5(Compress_5(v))` (256 5-bit coefficients, $1/105$ rejection on zeros) |
-| `1658..1690` | `tag` | 32 | Mandatory non-zero 256-bit discovery tag (`DiscoveryTag`) |
+| `1658..1690` | `tag` | 32 | Mandatory 256-bit discovery tag (`DiscoveryTag`) |
 | **Total** | | **1,690** | Fixed JoinSplit output `vOpaquePayloads[i]` length (`1,658` B encoded ciphertext + `32` B tag) |
 
 Every discovery publisher tracks each block's starting global Ironwood
@@ -438,26 +439,20 @@ using `ZTxIdIrnPaylLeaf`, `ZTxIdIrnPaylList`, and `ZTxIdIrnJSpl_Hsh`
 
 1. Reject any Variant 1 bundle whose remaining payload bytes do not equal
    `n * 1,690` bytes (`1,690` bytes per output).
-2. If `vOpaquePayloads[i][0..4] == "ZKR1"`, skip the output (still advancing
-   `action_pos`), even if trailing bytes or FIPS 203 coefficients are malformed.
-3. Reject all-zero `tag` (`vOpaquePayloads[i][1658..1690] == 0x00^32`, ensuring
-   no valid occupied slot can collide with an empty all-zero slot).
-4. Extract `encoded_kem_ct` (`0..1658`), `tag` (`1658..1690`),
+2. Extract `encoded_kem_ct` (`0..1658`), `tag` (`1658..1690`),
    `(height, tx_index, action_index)`, global `action_pos`, paired JoinSplit
    input `nullifier` (restarting at `0` per JoinSplit), `cmx`,
    `ephemeral_key`, and `encCiphertext[0..52]` into a `1,858`-byte
    `DiscoveryEntry`.
 
-**Sender Kemeleon § 5.1 retry and `"ZKR1"` prefix-avoidance rule.** Every
-conforming sender constructing a hybrid payment (including change) MUST include
-a mandatory non-zero 32-byte discovery tag and run the Kemeleon § 5.1
-encapsulation retry loop specified in [^hybrid-mlkem1024] (per-attempt encoding
-success probability $\approx 0.57$; expected `1.75` attempts; sanity cap `64`
-attempts). On any `Kemeleon.EncodeCtxtR` rejection OR if
-`encoded_ct[0..4] == "ZKR1"` (`2^-32` probability), the sender MUST discard the
-candidate and re-encapsulate with fresh CSPRNG randomness before writing the
-opaque payload. Non-hybrid actions carry `1,690` uniform random bytes (resampled
-if bytes `0..4 == "ZKR1"` or bytes `1658..1690 == 0x00^32`).
+**Sender Kemeleon § 5.1 retry rule.** Every conforming sender constructing a
+hybrid payment (including change) MUST include a mandatory 32-byte discovery
+tag and run the Kemeleon § 5.1 encapsulation retry loop specified in
+[^hybrid-mlkem1024] (per-attempt encoding success probability $\approx 0.57$;
+expected `1.75` attempts; sanity cap `64` attempts). On any
+`Kemeleon.EncodeCtxtR` rejection, the sender MUST discard the candidate and
+re-encapsulate with fresh CSPRNG randomness before writing the opaque payload.
+Non-hybrid actions carry `1,690` unfiltered uniform random bytes.
 
 ## Discovery tag derivation
 
@@ -492,8 +487,7 @@ holders) using personalization `"ZcashIwChgTagKy_"`:
 
 $$\underline{\mathsf{change\_tag\_key}} = \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwChgTagKy\_"},\; \underline{\mathsf{kem\_ivk\_root}}_{1})$$
 
-and assign monotonic counter $k \ge 0$ to each self-change output (skipping $k$
-if $\mathsf{change\_tag}_k = \mathtt{0x00}^{32}$):
+and assign monotonic counter $k \ge 0$ to each self-change output:
 
 $$\begin{aligned}
 \mathsf{change\_lookup}_k &= \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \text{"zcash/ironwood/discovery/v1/change\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{change\_tag\_key}} \mathbin{\|} k_{\text{u64 LE}})[0..16] \\
@@ -584,7 +578,7 @@ Each segment table uses the native P8 `reinspiring` `4k8` geometry:
 | Offset | Field | Length (bytes) | Encoding |
 | --- | --- | ---: | --- |
 | `0..1658` | `encoded_kem_ciphertext` | 1,658 | Kemeleon § 5.1 encoded ML-KEM-1024 ciphertext (`1,498` B `r` + `160` B `c_2`) [^kemeleon-02] |
-| `1658..1690` | `tag` | 32 | Mandatory non-zero 256-bit `DiscoveryTag` |
+| `1658..1690` | `tag` | 32 | Mandatory 256-bit `DiscoveryTag` |
 | `1690..1694` | `height` | 4 | `u32` LE block height |
 | `1694..1698` | `tx_index` | 4 | `u32` LE non-coinbase transaction index |
 | `1698..1702` | `action_index` | 4 | `u32` LE Ironwood JoinSplit output index in bundle (JoinSplit-then-output order) |
@@ -597,8 +591,10 @@ Each segment table uses the native P8 `reinspiring` `4k8` geometry:
 
 Each `8,192`-byte row holds up to **4** contiguous entries
 (`4 * 1,858 = 7,432` bytes), followed by **760** bytes of mandatory `0x00`
-padding (`7,432..8,192`). Clients MUST reject any decrypted row with non-zero
-padding bytes or gaps between occupied slots.
+padding (`7,432..8,192`). An unoccupied slot is all-zero (`0x00^1858`), which
+cannot collide with any indexed entry because every indexed entry has
+`height >= activation_height > 0`. Clients MUST reject any decrypted row with
+non-zero padding bytes or gaps between occupied slots.
 
 ### Scope-salted bucket-row placement
 
@@ -896,9 +892,9 @@ PIR with zero compact blocks and zero `GetTransaction`.
 # Security Considerations
 
 * **Untrusted inputs and streaming bounds.** Publishers MUST reject all-zero
-  tags, skip `"ZKR1"`-prefixed actions without indexing them as discovery
-  entries, enforce `K = 4` per-16-byte-`lookup` primary admission with lossless bounded
-  spilling (`<= 4,416,466 B`), and preserve
+  `1,858`-byte entries (`height == 0`), enforce `K = 4` per-16-byte-`lookup`
+  primary admission with lossless bounded spilling (`<= 4,416,466 B`), and
+  preserve
   `entries_count == pir_entries_count + spill_entries_count`. Clients MUST
   bound HTTP reads (`4 MiB` map/chunks, `4,416,466 B` spill file, `45,056 B`
   setup, `10,292 B` query reply), verify strict `0x00` row padding (`760`
