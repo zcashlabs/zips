@@ -45,7 +45,7 @@ Uniform dummy payload
 : A 1,690-byte opaque payload of fresh CSPRNG uniform bytes attached to
   non-hybrid JoinSplit outputs.
 
-Notation: `||` is concatenation, `BLAKE2b-256(p, x)` and `BLAKE2b-512(p, x)` use 16-byte personalization `p` (unpersonalized `BLAKE2b-256(x)` omits `p`), `SHA-256(x)` is 32-byte SHA-256, `I2LEOSP_88(j)` is the 11-byte little-endian encoding of an 88-bit ZIP 32 diversifier index `j`, `[a]xN` is `N` bytes of `a`, and `KA^Orchard`, `KDF^Orchard`, and `PRF^ockOrchard` are from [^protocol-ibsd].
+Notation: `||` is concatenation, `BLAKE2b-256(p, x)` and `BLAKE2b-512(p, x)` use 16-byte personalization `p` (unpersonalized `BLAKE2b-256(x)` omits `p`), `SHA-256(x)` is 32-byte SHA-256, `I2LEOSP_88(j)` is the 11-byte little-endian encoding of an 88-bit ZIP 32 diversifier index `j`, `[a]xN` is `N` bytes of `a`, and `KA^Orchard` and `KDF^Orchard` are from [^protocol-ibsd].
 
 
 # Abstract
@@ -225,6 +225,7 @@ layout `encoded_ct || tag`:
 | `"ZakuraIwDiscTag1"` | 32 B | Key digest `D` and discovery tags / lookup prefixes / `cmx`-bound suffixes |
 | `"ZakuraIwChanSec1"` | 32 B | Bilateral channel secret derived from first-contact `note_key` |
 | `"ZTxIdIrnPaylLeaf"` | 32 B | Entry hash [^opaque-payloads] |
+| `"Zcash_IrnJSplOck"` | 32 B | Variant 1 `IronwoodJoinSplit` base outgoing cipher key `ock` |
 | `"ZcashIwDlvHybCtx"` | 32 B | Context hash |
 | `"ZcashIwDlvHybKDF"` | 32 B | Hybrid note key `K` |
 | `"ZcashIwDlvHybOck"` | 32 B | Hybrid outgoing cipher key `ock'` |
@@ -436,13 +437,16 @@ expected `1.75` attempts).
 
 ## Note encryption
 
-For a JoinSplit output whose opaque payload is `payload` (`1,690` bytes, `encoded_ct || tag`), with
-`ephemeralKey`, note commitment `cmx`, net value commitment `cv_net` (or JoinSplit `rho`-based `ock` input; see [Open Issues]), scoped
-outgoing viewing key `ovk_use` (external `ovk` or `ovk_internal`), and ML-KEM-1024 shared secret `ss`:
+For a Variant 1 `(4, 1)` `IronwoodJoinSplit` output whose opaque payload is
+`payload` (`1,690` bytes, `encoded_ct || tag`), with `ephemeralKey`, note
+commitment `cmx`, paired JoinSplit input nullifier `rho` (32-byte wire encoding,
+restarting at output index `0` per JoinSplit), scoped outgoing viewing key
+`ovk_use` (external `ovk` or `ovk_internal`), and ML-KEM-1024 shared secret
+`ss`:
 
 $$\begin{aligned}
 \mathsf{native\_key}   &= \mathsf{KDF}^{\mathsf{Orchard}}(\mathsf{sharedSecret}, \mathsf{ephemeralKey}) \\
-\mathsf{ock}           &= \mathsf{PRF}^{\mathsf{ockOrchard}}(\mathsf{ovk\_use}, \mathsf{cv\_net}, \mathsf{cmx}, \mathsf{ephemeralKey}) \\
+\mathsf{ock}           &= \mathsf{BLAKE2b\text{-}256}(\text{"Zcash\_IrnJSplOck"},\; \mathsf{ovk\_use} \mathbin{\|} \mathsf{rho} \mathbin{\|} \mathsf{cmx} \mathbin{\|} \mathsf{ephemeralKey}) \\
 \mathsf{entry\_hash}   &= \mathsf{BLAKE2b\text{-}256}(\text{"ZTxIdIrnPaylLeaf"}, \mathsf{payload}) \\
 \mathsf{context\_hash} &= \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwDlvHybCtx"}, \mathsf{HybridContext}) \\
 \mathsf{K}             &= \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwDlvHybKDF"}, \mathsf{native\_key} \mathbin{\|} \mathsf{ephemeralKey} \mathbin{\|} \mathsf{ss} \mathbin{\|} \mathsf{cmx} \mathbin{\|} \mathsf{entry\_hash} \mathbin{\|} \mathsf{context\_hash}) \\
@@ -450,9 +454,13 @@ $$\begin{aligned}
 \end{aligned}$$
 
 Here `sharedSecret` is `KA^Orchard.Agree(esk, pk_d)` for the sender and
-`KA^Orchard.Agree(ivk, epk)` for the recipient [^protocol-ibsd]. `ephemeralKey`
-and `cmx` are their 32-byte wire encodings as they appear in the JoinSplit output, `ss`
-is 32 bytes, and `payload` is all `1,690` bytes (`encoded_ct || tag`).
+`KA^Orchard.Agree(ivk, epk)` for the recipient [^protocol-ibsd]. `ovk_use`,
+`rho`, `cmx`, `ephemeralKey`, and `ss` are each 32 bytes in wire encoding, and
+`payload` is all `1,690` bytes (`encoded_ct || tag`). Because `ock` binds the
+unique paired input nullifier `rho` alongside `cmx`, `ephemeralKey`, and
+`entry_hash`, distinct outputs (including dummies and retried transaction
+builds with fresh `rseed` and `m`) derive independent `ock'` keys under the
+fixed all-zero 12-byte nonce.
 
 For a hybrid note, `encCiphertext` encrypts the ordinary note plaintext under `K` with the standard AEAD and all-zero 12-byte nonce. With `ovk_use`, `outCiphertext` encrypts `pk_d || K` (64 bytes) under `ock'` with the same AEAD and nonce. Otherwise it is 80 random bytes. Every other output uses ordinary Ironwood note encryption, with `ovk` / `ovk_internal` for payments and random `outCiphertext` for non-payments.
 
@@ -758,13 +766,14 @@ Using synthetic 96-byte input `raw_fvk = [0x01]x32 || [0x02]x32 || [0x03]x32`:
 ## Note key derivation vectors
 
 Inputs: `native_key = [0x01]x32`, `ephemeralKey = [0x02]x32`, `ss = [0x03]x32`,
-`cmx = [0x04]x32`, `payload = 050505` (hash test only), context `0606`,
-`ock = [0x07]x32`:
+`cmx = [0x04]x32`, `payload = 050505` (hash test only), synthetic context
+`0606`, `ovk_use = [0x07]x32`, `rho = [0x08]x32`:
 
 * `entry_hash`: `8441c36025a51e164bfed372d960a1907fa74df442be528e7389d6ab38a10bb6`
 * `context_hash`: `18fc7ebf4068117970f42b8dc62d09697e30b4a1d9f1b591730f66117e760a77`
 * `K`: `e94803f835003591f5087a2dd61c6e2abae806c6cb7450921ed81e6aa72b6b20`
-* `ock'`: `96a188b70e4283d82625d961211a85a60233a78a96368cb3fd0688846a5f908e`
+* `ock`: `e85218f83d3e678fd3cf61ab85a7a070df8fa897e608f019a2bb7a055c100304`
+* `ock'`: `408dba7c6c1d7a1be063836adcb3326f505cfa56ff04d69cbbb6a28d2fecb563`
 
 ## Whole-action ML-KEM-1024 + Kemeleon § 5.1 round-trip vectors
 
@@ -805,12 +814,11 @@ required.
   1,612 B), (2) future short PKI-PIR receiver scheme [^pki-pir], and (3) the
   97-byte UIVK item `scheme || dk_ext || ivk_ext || kem_ivk_root_0`, retaining
   the sole-item rule in Revision 2 shielded-only Unified Addresses.
-* **Variant 1 `IronwoodJoinSplit` `ock` input.** Under Variant 1 `(4, 1)`
-  `IronwoodJoinSplit` outputs (which have no value commitment `cv_net`), the
-  base `ock` input to `ock'` substitutes the JoinSplit `rho`-based `ock`
-  derivation (see `zakura-core/common` pull request #1456 and [^hybrid-delivery])
-  while keeping `ZcashIwDlvHybOck` and `out_plaintext = pk_d || K` unchanged;
-  reconcile the `ock` formula once the final key derivation schedule is locked.
+* **Upstream `Zcash_IrnJSplOck` lock status.** Confirm that the final
+  IronwoodJoinSplit specification [^ironwood-joinsplit] locks the base `ock`
+  personalization (`"Zcash_IrnJSplOck"`) and input order
+  (`ovk_use || rho || cmx || ephemeralKey`) used in [Note encryption], matching
+  `zakura-core/common` pull request #1456 and [^hybrid-delivery].
 * **Final identifiers and refusal policy.** Finalize `HybridContext` and
   BLAKE2b personalizations upon ZIP assignment, and define default hybrid-only
   diversifier refusal policies for existing accounts sharing an Ironwood full
