@@ -489,13 +489,20 @@ expected `1.75` attempts).
 * **Sender retry loop.** Given validated `ek`, loop `attempt = 1 .. MAX_ENCAPS_ATTEMPTS`
   (`64`): sample fresh 32-byte CSPRNG `m`, compute `(ss, c) = ML-KEM.Encaps_internal(ek, m)`,
   and run `Kemeleon.EncodeCtxtR(c)` per [^kemeleon-02] § 5.1 with fresh secret
-  CSPRNG randomness (evaluating all 256 $c_2$ zero-rejection checks in constant
-  time before branching). If `EncodeCtxtR` rejects, discard `(m, ss, c, encoded_ct)`
-  and retry with fresh `m`—the sender MUST NOT re-run `EncodeCtxtR` on a
-  rejected `c`. If all `64` attempts reject, abort and report an error.
+  CSPRNG randomness. `SamplePreimage`, `VectorEncodeR` (11,982-bit
+  intermediate arithmetic), the $\text{msb}(r)$ check, and all 256 $c_2$
+  zero-rejection checks MUST execute in fixed-width constant time before
+  branching on accept or reject. All randomness for `SamplePreimage`,
+  `IntegerRandomizeUnused`, and $c_2$ zero checks MUST be kept secret and
+  discarded after encoding (on both success and rejection). If `EncodeCtxtR`
+  rejects, discard `(m, ss, c, encoded_ct)` and retry with fresh `m`—the
+  sender MUST NOT re-run `EncodeCtxtR` on a rejected `c`. Wallets SHOULD build
+  all transaction outputs before broadcast and avoid exposing fine-grained
+  retry latency. If all `64` attempts reject, abort and report an error.
 * **Recipient decoding.** Compute `c = Kemeleon.DecodeCtxtR(payload[0..1658])`
   per [^kemeleon-02] § 5.1 in one deterministic non-failing pass (`1,658` B ->
-  `1,568` B raw `c`).
+  `1,568` B raw `c`). `VectorDecodeR` SHOULD use fixed-width arithmetic for
+  defense in depth.
 
 ## Note encryption
 
@@ -524,7 +531,7 @@ unique paired input nullifier `rho` alongside `cmx`, `ephemeralKey`, and
 builds with fresh `rseed` and `m`) derive independent `ock'` keys under the
 fixed all-zero 12-byte nonce.
 
-For a hybrid note, `encCiphertext` encrypts the ordinary note plaintext under `K` with the standard AEAD and all-zero 12-byte nonce. With `ovk_use`, `outCiphertext` encrypts `pk_d || K` (64 bytes) under `ock'` with the same AEAD and nonce. Otherwise it is 80 random bytes. Every other output uses ordinary Ironwood note encryption, with `ovk` / `ovk_internal` for payments and random `outCiphertext` for non-payments.
+For a hybrid note, `encCiphertext` encrypts the ordinary note plaintext under `K` with the standard AEAD and all-zero 12-byte nonce. With `ovk_use`, `outCiphertext` encrypts `pk_d || K` (64 bytes) under `ock'` with the same AEAD and nonce. Otherwise it is 80 random bytes. Each derived `K` and `ock'` MUST encrypt at most one plaintext under the fixed all-zero 12-byte nonce. Every other output uses ordinary Ironwood note encryption, with `ovk` / `ovk_internal` for payments and random `outCiphertext` for non-payments.
 
 ## Sending
 
@@ -636,9 +643,9 @@ Recipient rules:
   isolation rules: sweeps MUST target a hybrid receiver, MUST NOT co-spend
   refused notes with spendable notes (forbidding dust sweeps that cannot
   self-fund Variant 1 fees), and SHOULD randomize sweep timing.
-* SHOULD use constant-time `ML-KEM.Decaps` and keep external behavior (requests,
-  timing, sender responses) independent of decryption success beyond what
-  scanning reveals today.
+* MUST use constant-time `ML-KEM.Decaps`, and SHOULD keep external behavior
+  (requests, timing, sender responses) independent of decryption success beyond
+  what scanning reveals today.
 
 ## Sender recovery
 
@@ -702,7 +709,7 @@ single-shot key generation without rejection loops.
 
 Because recipients only decode (`Kemeleon.DecodeCtxtR`) and never re-encode,
 [^kemeleon-02] § 5.2's `ss -> (K', rnd)` key split is not used on the wire.
-Implementations needing reproducible encoding (e.g., test vectors or PCZT) MAY
+Implementations needing reproducible encoding (e.g., test vectors or PCZT) may
 derive per-attempt `EncodeCtxtR` randomness from an independent sender DRBG
 seed (distinct from `ss`, still advancing `m` on every rejection).
 
@@ -737,21 +744,25 @@ incoming notes.
 
 ## Constant-time arithmetic, retries, and Kemeleon side channels
 
-Per [^kemeleon-02] § 6.2–6.3:
+Per [^kemeleon-02] § 6.2–6.3, the constant-time requirements in
+[Kemeleon § 5.1 ciphertext encoding and retry loop] and [Receiving] defend
+against three side channels:
 
-* **Secret encoding randomness.** All randomness for `SamplePreimage`,
-  `IntegerRandomizeUnused`, and $c_2$ zero checks MUST be kept secret and
-  discarded after encoding; leaking it lets observers distinguish `encoded_ct`
-  from uniform dummies.
-* **Constant-time big-integer arithmetic.** `SamplePreimage`, `VectorEncodeR`
-  (11,982-bit integer), the $\text{msb}(r)$ check, and all 256 $c_2$ checks
-  MUST run in fixed-width constant time before branching on accept/reject.
-  `ML-KEM.Decaps` MUST be constant-time; `VectorDecodeR` SHOULD use fixed-width
-  arithmetic for defense in depth.
+* **Secret encoding randomness.** Leaking randomness from `SamplePreimage`,
+  `IntegerRandomizeUnused`, or $c_2$ zero checks allows an observer to
+  distinguish `encoded_ct` from uniform dummy payloads; discarding it on both
+  success and rejection prevents post-hoc leakage.
+* **Constant-time big-integer arithmetic.** Variable-time `SamplePreimage`,
+  `VectorEncodeR` (11,982-bit intermediate integer), $\text{msb}(r)$ checking,
+  $c_2$ zero checks, or `ML-KEM.Decaps` can leak secret encapsulation or
+  decapsulation state through timing; fixed-width `VectorDecodeR` provides
+  additional defense in depth.
 * **Retry timing.** Geometric retries ($\approx 0.57$ success, mean `1.75`)
-  can leak hybrid output presence via build latency; wallets SHOULD build all
-  outputs before broadcast and avoid exposing fine-grained timing. Every retry
-  MUST run fresh `ML-KEM.Encaps` with fresh `m` (never reuse a rejected `c`).
+  can leak hybrid output presence via transaction build latency unless wallets
+  build all outputs before broadcast and avoid exposing fine-grained timing.
+  Re-running fresh `ML-KEM.Encaps` with fresh `m` on every rejection avoids
+  reusing a rejected `c` whose acceptance correlates with secret ciphertext
+  structure.
 
 ## Indistinguishability from random bytes
 
@@ -800,13 +811,13 @@ formal proof of this composite construction is left as future work.
 
 ## Outgoing cipher key and the fixed nonce
 
-Each derived `K` and `ock'` MUST encrypt at most one plaintext under the fixed
-all-zero nonce. Because `ock'` omits `ss`, re-encrypting the same note,
-payload, and context with a different `ss` would reuse the nonce under `ock'`.
-For a given `ek`, an honest ML-KEM-1024 ciphertext determines `ss` (and
-collides across distinct keys only negligibly), so fresh encapsulations, fresh
-ephemeral keys, and distinct personalizations keep `K` and `ock'` unique and
-separated.
+The fixed all-zero 12-byte AEAD nonce is safe only when each derived `K` and
+`ock'` encrypts at most one plaintext (required in [Note encryption] and
+[Sending]). Because `ock'` omits `ss`, re-encrypting the same note, payload,
+and context with a different `ss` would reuse the nonce under `ock'`. For a
+given `ek`, an honest ML-KEM-1024 ciphertext determines `ss` (and collides
+across distinct keys only negligibly), so fresh encapsulations, fresh ephemeral
+keys, and distinct personalizations keep `K` and `ock'` unique and separated.
 
 ## Unbound receivers and policy-based ECDH refusal
 
