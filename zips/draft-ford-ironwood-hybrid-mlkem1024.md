@@ -305,9 +305,16 @@ typecode `0x05` (`PQHybridIronwood`; formal assignment in [Open Issues]) as the
 **sole item** of a Revision 2 shielded-only Unified Address (`zu` Mainnet,
 `zutest` Testnet, `zuregtest` Regtest). Typecode `0x05` MUST NOT be combined
 with companion receivers or metadata items in a Unified Address, and MUST NOT
-appear in Revision 0 or transparent-including (`tu`) addresses. If a parser
-encounters typecode `0x05` alongside other items, it treats the item as opaque
-per ZIP 316; hybrid senders MUST NOT pay it or fall back to ECDH-only delivery.
+appear in Revision 0 or transparent-including (`tu`) addresses. Conforming
+hybrid-aware Unified Address parsers MUST reject as invalid the entire Unified
+Address if typecode `0x05` appears alongside any other receiver or metadata
+item, appears in a Revision 0 or transparent-including (`tu`) address, has
+invalid length (`< 44` bytes, or `≠ 1,612` bytes for `scheme ∈ {0x00, 0x01}`),
+fails canonical `d || pk_d` validation below, or fails FIPS 203 § 7.2 `ek`
+validation. Conforming hybrid senders MUST refuse to pay any rejected Unified
+Address and MUST NOT fall back to paying companion receivers or using ECDH-only
+delivery. (Legacy parsers unaware of typecode `0x05` treat it as an unknown
+opaque item per ZIP 316.)
 
 Every typecode `0x05` receiver begins with the 43-byte raw Ironwood address
 `d(11) || pk_d(32)` [^protocol-orchard-addr], followed by a 1-byte delivery
@@ -334,10 +341,17 @@ to pay any unrecognized scheme and MUST NOT fall back to scheme `0x00` or
 ECDH-only encryption.
 
 Before accepting or encapsulating to a scheme `0x00` or `0x01` receiver,
-senders MUST validate `ek` per FIPS 203 § 7.2 [^fips-203]: interpret the
-leading 1,536 bytes as 1,024 unsigned 12-bit little-endian integers, each
-strictly less than `3,329` (the trailing 32-byte seed is unconstrained), and
-refuse the receiver on failure.
+parsers and senders MUST validate both components and refuse the receiver on
+any failure:
+
+* **Canonical Ironwood address (`address[0..43] = d || pk_d`).** Verify per
+  [^protocol-orchard-addr] and [^protocol-orchard-keys] that
+  `KA^Orchard.ParsePublic(pk_d) ≠ ⊥` (canonical non-identity Pallas point) and
+  `DiversifyHash^Orchard(d) ≠ ⊥`.
+* **ML-KEM-1024 encapsulation key (`ek`, FIPS 203 § 7.2 [^fips-203]).**
+  Interpret the leading 1,536 bytes as 1,024 unsigned 12-bit little-endian
+  integers, each strictly less than `3,329` (the trailing 32-byte seed is
+  unconstrained).
 
 Wallets issue external hybrid receivers to payers (using scheme `0x00` by
 default, or scheme `0x01` when explicitly opting into PIR payment discovery)
