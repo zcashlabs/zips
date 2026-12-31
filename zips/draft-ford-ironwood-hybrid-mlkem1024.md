@@ -263,7 +263,7 @@ How the payment full viewing key is derived from the wallet seed is defined by
 the NU9 accounts and key-switch specification rather than this ZIP (in the
 reference implementation, `SpendingKeys::payment_viewing_key` in
 `zakura-client-backend` derives it, with two reference test vectors in
-[^hybrid-delivery]). No separate ZIP 32 `sk_hybrid` subtree is used. Because
+[^hybrid-delivery]). No separate ZIP 32 spending-key subtree is used. Because
 `raw_fvk` commits to the account's Bonsai key, a legacy (pre-switch) ZIP 316
 UFVK alone does not supply it: watch-only wallets, auditors, and
 hardware-wallet companion apps MUST be provisioned with the post-key-switch
@@ -525,7 +525,7 @@ proof that the recipient can decrypt the note.
 Assuming Hinoki (PQ Ironwood), deriving per-diversifier ML-KEM-1024 keys from
 the post-key-switch payment FVK `raw_fvk` via scope-separated
 `kem_ivk_root_scope` (rather than from the pre-switch Ironwood FVK or a
-dedicated `sk_hybrid` ZIP 32 subtree) keeps a single post-switch balance per
+dedicated ZIP 32 spending-key subtree) keeps a single post-switch balance per
 NU9 account and allows any party holding the post-key-switch payment FVK to
 view both ordinary and hybrid post-switch payments without spending authority,
 while `kem_ivk_root_0` supports a 96-byte external-only UIVK item and
@@ -537,8 +537,8 @@ companion apps must import the post-key-switch payment FVK exported by the
 signer (or the explicitly exported hybrid UIVK for external incoming-only
 viewing). Mandatory discovery tags keep scanning $O(1)$ per action for both PIR
 and tag-filtering wallets. Accepted trade-offs: (1) ECDH-only refusal requires
-local state or an account-level hybrid-only policy rather than stateless
-`sk_hybrid` detection; (2) compromising the post-switch payment FVK `raw_fvk`
+local state or an account-level hybrid-only policy rather than a separate
+spending-key tree; (2) compromising the post-switch payment FVK `raw_fvk`
 exposes ML-KEM viewing (whereas breaking Pallas DLOG on a post-switch address
 yields only `ivk`, not `raw_fvk`); and (3) offline seed restore uses
 `RECOVERY_GAP_WINDOW = 10` (ZIP 333).
@@ -546,7 +546,7 @@ yields only `ivk`, not `raw_fvk`); and (3) offline seed restore uses
 | Choice | Scan cost (no PIR / PIR) | Viewing key export | Linkability | ECDH-only refusal | Restore |
 | --- | --- | --- | --- | --- | --- |
 | This ZIP (payment FVK, per-diversifier) | $O(1)$ w/ tag ($O(D)$ blind) / $O(1)$ | Post-switch payment FVK (not legacy UFVK); 96 B UIVK | Unlinkable | Stateful / policy | Gap `10` |
-| `sk_hybrid`, 1 KEM/acct | 1 decaps/acct | New 192 B key (separate from payment FVK) | Within acct | Stateless | Stateless |
+| Separate KEM subtree, 1 KEM/acct | 1 decaps/acct | New 192 B key (separate from payment FVK) | Within acct | Stateless | Stateless |
 | Xiphos from FVK [^full-pq-privacy] | 1 decaps/acct | Post-switch FVK; 96 B UIVK | Unlinkable | Stateful / policy | Stateless |
 
 ## Kemeleon § 5.1 rejection sampling
@@ -703,15 +703,13 @@ Inputs: `native_key = [0x01]x32`, `ephemeralKey = [0x02]x32`, `ss = [0x03]x32`,
 
 ## Whole-action ML-KEM-1024 + Kemeleon § 5.1 round-trip vectors
 
-**TODO:** Regenerate full end-to-end test vectors (seed -> post-key-switch
+**TODO:** Generate full end-to-end test vectors (seed -> post-key-switch
 payment FVK `raw_fvk` via `SpendingKeys::payment_viewing_key` ->
 `kem_ivk_root_0`/`1` -> per-diversifier `ek`/`dk` -> `tag_0` and
 `change_tag_0` -> `ML-KEM.Encaps` + `Kemeleon.EncodeCtxtR` `1,658`-byte
 encoded ciphertext -> `1,690`-byte `payload` -> `ZTxIdIrnPaylLeaf`, `cmx`,
 `epk`, compact/full decryption, and `ovk` recovery, plus single-bit mutation
-and Kemeleon rejection-sampling test cases) once the reference implementation
-updates from the earlier `sk_hybrid` / `1,600`-byte prototype to post-switch
-payment-FVK derivation and Kemeleon § 5.1.
+and Kemeleon rejection-sampling test cases).
 
 
 # Deployment
