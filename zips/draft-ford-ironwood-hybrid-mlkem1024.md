@@ -76,10 +76,9 @@ use compact scanning and trial decryption.
 # Motivation
 
 Ironwood encrypts each note to its recipient under a key derived from Pallas
-ECDH key agreement [^protocol-ibsd]. Anyone who records the chain today and
-later obtains a cryptographically relevant quantum computer (CRQC) can compute
-discrete logarithms on Pallas, recover the incoming viewing key of any known
-address, and decrypt every incoming note sent to that account's external
+ECDH key agreement [^protocol-ibsd]. Anyone who can compute discrete logarithms
+on Pallas can recover the incoming viewing key of any known address and decrypt
+every incoming note sent to that account's external
 addresses. In ordinary use, shielded addresses are routinely exposed. Users
 post them for donations and invoices, share them with counterparties, and
 publish them on transparent blockchains through cross-chain swap protocols such
@@ -88,8 +87,8 @@ as NEAR Intents.
 Rapid progress in AI-assisted research has driven the Zcash community to
 accelerate its post-quantum roadmap. Spend authorization and value balance integrity also
 depend on discrete logarithms, with ZIP 2005 [^zip-2005] addressing quantum
-recoverability of Ironwood funds. Both of those can still be upgraded before a
-CRQC exists to protect funds held on chain. Note confidentiality cannot wait.
+recoverability of Ironwood funds. Those consensus rules can be upgraded to
+protect funds held on chain, whereas note confidentiality cannot wait.
 Ciphertexts already recorded on the blockchain remain public forever and cannot
 be re-encrypted retroactively.
 
@@ -119,8 +118,8 @@ ready for a natively diversifiable scheme later.
 
 # Privacy Implications
 
-Under this ZIP's threat model, when a hybrid receiver is known to a future
-quantum adversary, incoming hybrid notes and outgoing ciphertexts under
+Under this ZIP's threat model, when a hybrid receiver is known to an adversary
+that can compute discrete logarithms on Pallas, incoming hybrid notes and outgoing ciphertexts under
 the account's outgoing viewing keys stay confidential unless ML-KEM-1024,
 BLAKE2b, or ChaCha20-Poly1305 is broken. Solving Pallas discrete logarithms on
 an exposed address recovers only its `ivk` (a one-way `CommitIvk` output), not
@@ -141,8 +140,9 @@ Remaining privacy boundaries:
   non-conforming (or active Variant 0) bundles remain distinguishable.
 * **Coinbase exposure and sweeping.** Mining to a receiver publishes its
   address via ZIP 213's all-zero `ovk` [^zip-0213], exposing that scope's
-  classical `ivk` and ECDH-only notes to a CRQC (hybrid notes stay confidential
-  because `kem_ivk_root_scope` derives from `raw_fvk`). Sweeping a refused note
+  classical `ivk` and ECDH-only notes to anyone who can solve discrete
+  logarithms on Pallas (hybrid notes stay confidential because
+  `kem_ivk_root_scope` derives from `raw_fvk`). Sweeping a refused note
   creates a normal shielded spend unlinkable on chain without `nk` (subject
   only to timing and amount correlation).
 
@@ -665,7 +665,7 @@ already hashed into `ss` by ML-KEM [^fips-203].
 
 # Security Considerations
 
-## Quantum confidentiality under FVK derivation
+## Note confidentiality under FVK derivation
 
 Solving Pallas discrete logarithms on an exposed hybrid receiver recovers only
 `ivk = CommitIvk(rivk, ak, nk)`, not `raw_fvk` or `kem_ivk_root_scope`, so
