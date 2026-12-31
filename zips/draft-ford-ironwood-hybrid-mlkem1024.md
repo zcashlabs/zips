@@ -32,7 +32,7 @@ Kemeleon rejection-sampling ciphertext encoding
   bytes indistinguishable from uniform under Module-LWE (success $\approx 0.57$).
 
 Discovery tag
-: Mandatory 32-byte non-zero tag in `payload[1658..1690]` of every hybrid
+: Mandatory 32-byte tag in `payload[1658..1690]` of every hybrid
   payment (including change) for a future payment discovery PIR service
   [^payment-discovery].
 
@@ -41,8 +41,8 @@ Refused note
   exemption of [Receiving]. It is not spendable balance.
 
 Uniform dummy payload
-: A 1,690-byte opaque payload of fresh CSPRNG uniform bytes (excluding leading
-  `"ZKR1"` and trailing `0x00^32`) attached to non-hybrid JoinSplit outputs.
+: A 1,690-byte opaque payload of fresh CSPRNG uniform bytes attached to
+  non-hybrid JoinSplit outputs.
 
 Notation: `||` is concatenation, `BLAKE2b-256(p, x)` and `BLAKE2b-512(p, x)` use 16-byte personalization `p` (unpersonalized `BLAKE2b-256(x)` omits `p`), `SHA-256(x)` is 32-byte SHA-256, `I2LEOSP_88(j)` is the 11-byte little-endian encoding of an 88-bit ZIP 32 diversifier index `j`, `[a]xN` is `N` bytes of `a`, and `KA^Orchard`, `KDF^Orchard`, and `PRF^ockOrchard` are from [^protocol-ibsd].
 
@@ -202,7 +202,7 @@ layout `encoded_ct || tag`:
 | --- | --- | ---: | --- |
 | `0..1498` | `r` | `1,498` | `VectorEncodeR(u, 4)`: 11,981-bit big-endian integer, top 3 bits of byte `0` randomized [^kemeleon-02] |
 | `1498..1658` | `c_2` | `160` | `ByteEncode_5(Compress_5(v))` (256 5-bit coefficients, $1/105$ rejection on zeros) |
-| `1658..1690` | `tag` | `32` | Mandatory non-zero 256-bit discovery tag (`tag_0` or `change_tag_k`) |
+| `1658..1690` | `tag` | `32` | Mandatory 256-bit discovery tag (`tag_0` or `change_tag_k`) |
 | **Total** | | **`1,690`** | Fixed `vOpaquePayloads[i]` (`1,658` B Kemeleon § 5.1 ciphertext + `32` B tag) |
 
 ## Constants
@@ -330,7 +330,7 @@ any issued internal indices within `RECOVERY_GAP_WINDOW`).
 
 ## Mandatory discovery tags
 
-Every hybrid payment (including change) MUST carry a non-zero 32-byte tag in
+Every hybrid payment (including change) MUST carry a 32-byte tag in
 `payload[1658..1690]`. With 32-byte network genesis hash $\underline{\mathsf{genesis\_hash}}$
 in protocol byte order and `ek` digest matching [^pki-pir]:
 
@@ -343,10 +343,9 @@ $$\begin{aligned}
 \end{aligned}$$
 
 * **External payments:** MUST set `tag = tag_0` unless using an active
-  bilateral channel per [^payment-discovery]. A receiver with `tag_0 == 0x00^32`
-  is invalid and MUST NOT be issued or paid.
+  bilateral channel per [^payment-discovery].
 * **Internal self-change:** MUST set `tag = change_tag_k` ($k \ge 0$, monotonic
-  per change output; increment `k` by `1` if `0x00^32`). Restoring wallets scan
+  per change output). Restoring wallets scan
   `change_lookup_k` with `RECOVERY_GAP_WINDOW = 10` and verify full `change_tag_k` against `cmx`.
 
 ## Kemeleon § 5.1 ciphertext encoding and retry loop
@@ -361,8 +360,7 @@ expected `1.75` attempts).
   (`64`): sample fresh 32-byte CSPRNG `m`, compute `(ss, c) = ML-KEM.Encaps_internal(ek, m)`,
   and run `Kemeleon.EncodeCtxtR(c)` per [^kemeleon-02] § 5.1 with fresh secret
   CSPRNG randomness (evaluating all 256 $c_2$ zero-rejection checks in constant
-  time before branching). If `EncodeCtxtR` rejects OR `encoded_ct[0..4] == "ZKR1"`
-  (`0x5A4B5231`, reserved for [^pki-pir] registrations), discard `(m, ss, c, encoded_ct)`
+  time before branching). If `EncodeCtxtR` rejects, discard `(m, ss, c, encoded_ct)`
   and retry with fresh `m`—the sender MUST NOT re-run `EncodeCtxtR` on a
   rejected `c`. If all `64` attempts reject, abort and report an error.
 * **Recipient decoding.** Compute `c = Kemeleon.DecodeCtxtR(payload[0..1658])`
@@ -400,13 +398,11 @@ unpaired spends such as `KeySwitch10x2` inputs `2..9` emit no outputs or
 payloads):
 
 * **Hybrid output (payment or change).** Validate `ek` (FIPS 203 § 7.2),
-  compute the mandatory non-zero 32-byte tag (`tag_0`, `change_tag_k`, or
+  compute the mandatory 32-byte tag (`tag_0`, `change_tag_k`, or
   bilateral `tag_c` per [^payment-discovery], using `cmx`), run the Kemeleon § 5.1 retry
   loop for `(ss, encoded_ct)`, set `payload = encoded_ct || tag` (`1,690` B),
   derive `K` from `ss`, and encrypt under `K` ([Note encryption]).
-* **Every other output** (ECDH-only, padding, zero-value outputs). Attach a `1,690`-byte uniform dummy payload from a CSPRNG
-  (resampling if `payload[0..4] == "ZKR1"` or `payload[1658..1690] == 0x00^32`;
-  no throwaway encapsulation needed). Encrypt
+* **Every other output** (ECDH-only, padding, zero-value outputs). Attach a `1,690`-byte uniform dummy payload from a CSPRNG (no throwaway encapsulation needed). Encrypt
   ordinarily, except a zero-value dummy paired with a non-dummy spend when
   `enableCrossAddress = 0` keeps uniform random `encCiphertext` per ZIP 2006
   [^zip-2006] and ZIP 326 [^zip-0326].
@@ -454,7 +450,7 @@ Given an Ironwood output (full JoinSplit output with its paired JoinSplit input
 nullifier as `rho`, restarting at `0` per JoinSplit, or compact 52-byte prefix),
 bundle variant, optional `1,690`-byte `payload`, and coinbase status:
 
-1. If Variant 1 `(4, 1)` with `1,690`-byte `payload` and `payload[0..4] != "ZKR1"`,
+1. If Variant 1 `(4, 1)` with `1,690`-byte `payload`,
    decode `c = Kemeleon.DecodeCtxtR(payload[0..1658])` once for the output.
 2. For external then internal scope (skipping internal scope for an external UIVK):
     1. If `c` exists, for each watched `dk_{scope,j}` in that scope (or the
@@ -628,14 +624,11 @@ For conforming Variant 1 outputs with honestly generated keys,
 computationally indistinguishable from uniform random bytes under Module-LWE.
 This follows from the Kemeleon reduction in [^gsv-2024] (§ 2.4) together with
 the round-3 Kyber proofs in [^mx-2023] (after [^gmp-2022]), assumed to carry
-over to FIPS 203 ML-KEM-1024 as in [^gsv-2024]. Senders resample the same
-reserved values (a `"ZKR1"` prefix or an all-zero tag) when generating both
-hybrid and dummy payloads, so avoiding those values does not help an observer
-tell them apart.
+over to FIPS 203 ML-KEM-1024 as in [^gsv-2024].
 
 For the 32-byte tag (`payload[1658..1690]`), `change_tag_k` and bilateral
-`tag_c` [^payment-discovery] are indistinguishable from uniform random non-zero
-32-byte strings assuming secret keys, fresh counters, and BLAKE2b PRF security.
+`tag_c` [^payment-discovery] are indistinguishable from uniform random 32-byte
+strings assuming secret keys, fresh counters, and BLAKE2b PRF security.
 Static `tag_0`, however, can be computed by anyone who knows the receiver
 `(d, pk_d, D)`, so first-contact `tag_0` payloads are distinguishable from
 dummy payloads and link repeated payments to the same address (see
@@ -762,7 +755,7 @@ required.
   wallets—including non-PIR wallets that do not implement PIR themselves—would
   populate `tag_0` (and follow-up tags) only when paying an address that
   explicitly requests PIR discovery via that scheme, and would otherwise fill
-  `payload[1658..1690]` with 32 uniform random non-zero bytes for standard
+  `payload[1658..1690]` with 32 uniform random bytes for standard
   hybrid addresses. This preserves unlinkability across repeated payments to
   standard addresses, makes the `tag_0` privacy trade-off explicit and opt-in,
   and lets wallets adopt PIR discovery independently.
