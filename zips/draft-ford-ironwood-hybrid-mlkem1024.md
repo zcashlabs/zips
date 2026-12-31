@@ -20,18 +20,6 @@ This ZIP uses the terminology of the Zcash Protocol Specification
 
 Definitions:
 
-Hinoki
-: Post-quantum Ironwood under NU9; all key-derivation, viewing, and account
-  rules in this ZIP assume Hinoki accounts after the NU9 key switch.
-
-Payment full viewing key (`raw_fvk`)
-: The 96-byte encoding `ak || nk || rivk` (§ 5.6.4.4 [^protocol-orchard-fvk])
-  of an account's post-key-switch Ironwood full viewing key under NU9 / Hinoki,
-  committing to the account's Bonsai key [^zip-0274]. Its diversifier key,
-  incoming viewing keys, and outgoing viewing keys derive from it as for any
-  Orchard full viewing key (§ 4.2.3 [^protocol-orchard-keys]); the pre-switch
-  viewing key is never used.
-
 ML-KEM-1024
 : FIPS 203 [^fips-203] KEM at parameter set 1024 (1,568-byte encapsulation key
   `ek`, 1,568-byte ciphertext, 32-byte shared secret), with
@@ -45,7 +33,8 @@ Kemeleon rejection-sampling ciphertext encoding
 
 Discovery tag
 : Mandatory 32-byte non-zero tag in `payload[1658..1690]` of every hybrid
-  payment (including change) for Payment Discovery PIR [^payment-discovery].
+  payment (including change) for a future payment discovery PIR service
+  [^payment-discovery].
 
 Refused note
 : An ECDH-only note found on a diversifier index designated as hybrid-only outside the coinbase
@@ -68,16 +57,16 @@ shared secret with an ML-KEM-1024 key encapsulation [^fips-203]. Because each
 hybrid note key depends on both shared secrets, breaking elliptic-curve key
 agreement alone cannot decrypt a note without also breaking ML-KEM-1024.
 
-Each ML-KEM-1024 ciphertext is obfuscated with Kemeleon § 5.1 rejection
-sampling [^kemeleon-02] (`1,658` bytes) plus a mandatory 32-byte discovery tag
-(`1,690` bytes total) in the fixed opaque payloads of [^opaque-payloads].
-Assuming Hinoki (post-quantum Ironwood), independent per-diversifier
-ML-KEM-1024 keys derive from the account's post-key-switch payment full viewing
-key (`raw_fvk`, committing to the account's Bonsai key)—never from the
-pre-switch viewing key or a legacy UFVK alone—while enabling incoming-only
-viewing via a 96-byte hybrid Ironwood UIVK item. Light
-clients scan hybrid notes via [^lwp-opaque-payloads] or privately via Payment
-Discovery PIR [^payment-discovery].
+The resulting ML-KEM-1024 ciphertexts are encoded with Kemeleon [^kemeleon-02]
+to be indistinguishable from uniform random bytes and carried in the fixed
+1,690-byte payloads of Opaque Output Payloads for Ironwood [^opaque-payloads],
+so wallets can adopt this standard with no further consensus changes. Wallets
+derive an independent ML-KEM-1024 key pair for each diversifier from the
+account's full viewing key, preserving receiver unlinkability and supporting
+incoming-only viewing. Senders can recover outgoing notes using an outgoing
+viewing key together with either the full payload or its 32-byte commitment
+digest. Light clients can trial-decrypt hybrid notes using the opt-in
+extensions in [^lwp-opaque-payloads].
 
 
 # Motivation
@@ -102,7 +91,7 @@ be re-encrypted retroactively.
 
 Opaque Output Payloads for Ironwood [^opaque-payloads] reserves a fixed
 1,690-byte opaque payload for every output in a Hinoki Variant 1 `(4, 1)`
-`IronwoodJoinSplit` bundle and commits to it in consensus.
+`IronwoodJoinSplit` bundle [^ironwood-joinsplit] and commits to it in consensus.
 Separating on-chain transport from the encryption protocol lets wallets adopt
 or replace post-quantum KEMs without another network upgrade. Building directly
 on that transport, this ZIP specifies an interoperable ML-KEM-1024 wallet
@@ -801,6 +790,8 @@ required.
 [^zip-2006]: [ZIP 2006: Restricting Transfers into the Orchard Pool](zip-2006.md)
 
 [^opaque-payloads]: [Draft ZIP: Opaque Output Payloads for Ironwood](https://github.com/zcash/zips/pull/1605)
+
+[^ironwood-joinsplit]: [IronwoodJoinSplit. Interim Post-Quantum Protocol.](https://zcash.github.io/pqzcash/interim-pq-protocol/shielded/ironwood-joinsplit.html)
 
 [^lwp-opaque-payloads]: [Draft ZIP: Light Client Protocol Extensions for Ironwood Opaque Output Payloads and Recovery Witnesses](draft-ford-lightwallet-ironwood-opaque-payloads.md)
 
