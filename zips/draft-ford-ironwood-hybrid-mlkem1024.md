@@ -38,8 +38,9 @@ Discovery tag
   payment discovery PIR service [^payment-discovery].
 
 Refused note
-: An ECDH-only note found on a diversifier index designated as hybrid-only outside the coinbase
-  exemption of [Receiving]. It is not spendable balance.
+: An ECDH-only note found on a diversifier index designated as hybrid-only
+  (including Variant 0 coinbase outputs to that diversifier). It is not
+  spendable balance.
 
 Uniform dummy payload
 : A 1,690-byte opaque payload of fresh CSPRNG uniform bytes attached to
@@ -143,13 +144,17 @@ Remaining privacy boundaries:
   32-byte tag (`1,690` B), and non-hybrid outputs (including padding) carry `1,690` uniform random bytes.
   Parent consensus [^opaque-payloads] allows arbitrary bytes, so
   non-conforming (or active Variant 0) bundles remain distinguishable.
-* **Coinbase exposure and sweeping.** Mining to a receiver publishes its
-  address via ZIP 213's all-zero `ovk` [^zip-0213], exposing that scope's
-  classical `ivk` and ECDH-only notes to anyone who can solve discrete
-  logarithms on Pallas (hybrid notes stay confidential because
-  `kem_ivk_root_scope` derives from `raw_fvk`). Sweeping a refused note
-  creates a normal shielded spend unlinkable on chain without `nk` (subject
-  only to timing and amount correlation).
+* **Address stripping, coinbase exposure, and sweeping.** Because typecode
+  `0x05` carries raw `(d, pk_d)` in plaintext, a third party can strip
+  `scheme || ek` and re-encode `(d, pk_d)` as an ECDH-only receiver (`0x04`).
+  Mining to a receiver publishes its address via ZIP 213's all-zero `ovk`
+  [^zip-0213], exposing that scope's classical `ivk` and ECDH-only notes to
+  anyone who can solve discrete logarithms on Pallas (hybrid notes stay
+  confidential because `kem_ivk_root_scope` derives from `raw_fvk`). Sweeping
+  a refused dust note by co-spending it with a spendable private note would
+  correlate private funds with an attacker-originated note; safe sweeps must
+  therefore self-fund fees without co-spending spendable notes and remain
+  subject to timing and amount correlation.
 
 
 # Requirements
@@ -547,16 +552,18 @@ Sender rules:
   Kemeleon § 5.1 encoding step, and uniform dummy payload.
 * MUST NOT encrypt the same note, payload, and context twice with different
   `ss` ([Outgoing cipher key and the fixed nonce]).
-* SHOULD set external `ovk` on payments and `ovk_internal` on change, and
-  SHOULD pay change as a hybrid note to its internal hybrid receiver
+* MUST pay Variant 1 self-change as a hybrid note to its internal hybrid
+  receiver.
+* SHOULD set external `ovk` on payments and `ovk_internal` on change
   (transparent- or other-pool-funded sends may omit `ovk` or choose an
   account).
 
 Coinbase transactions MUST NOT use hybrid encryption (ZIP 213 [^zip-0213]
 requires zero-`ovk` recovery, and Variant 1 `(4, 1)` JoinSplits are forbidden in
 coinbase transactions), and builders MUST reject hybrid coinbases.
-Variant 0 coinbases carry ordinary ECDH outputs with no opaque payloads and
-stay exempt from refusal once verified on the full transaction.
+Variant 0 coinbases carry ordinary ECDH outputs with no opaque payloads;
+wallets receiving mining rewards MUST use a dedicated non-hybrid coinbase
+address rather than a hybrid-only diversifier.
 Per [^opaque-payloads], each `1,690`-byte JoinSplit output payload adds `4`
 ZIP 317 logical actions (`ceil(1690 / 500) = 4`, separate from the base
 JoinSplit cost: `8` additional LA for a `2×2` payment or `10×2` key switch,
@@ -571,8 +578,10 @@ verify full 32-byte tags against `cmx`, and run `Kemeleon.DecodeCtxtR` / `ML-KEM
 entries using the matched `dk_{scope,j}`. Scanning-only and seed-restoring
 wallets MUST scan ahead at least `RECOVERY_GAP_WINDOW = 10` consecutive unused
 external diversifier indices (ZIP 333 $W_{\text{external}} = 10$ [^zip-0333])
-and `10` consecutive unused internal `change_tag_k` counters, advancing on
-match.
+and `10` consecutive unused internal `change_tag_k` counters, advancing the
+external window on any received output at index `j` (hybrid or legacy ECDH) so
+migrated accounts with prior legacy diversifiers do not miss later hybrid
+receivers.
 
 ### JoinSplit output trial decryption
 
@@ -593,8 +602,10 @@ bundle variant, optional `1,690`-byte `payload`, and coinbase status:
     2. If hybrid decryption missed and no ordinary match exists yet, run ordinary
        trial decryption with `ivk` and retain any match.
 3. If ordinary matched, return an unauthenticated candidate (compact). On full
-   outputs, credit if confirmed Variant 0 coinbase or
-   a legacy non-hybrid-only diversifier; else mark refused.
+   outputs, credit if the output targets a legacy non-hybrid-only diversifier
+   (or a historical Variant 0 non-coinbase output prior to hybrid-only
+   designation under wallet policy); otherwise mark refused (including Variant
+   0 coinbase outputs sent to a hybrid-only diversifier).
 4. Otherwise no match.
 
 Implementations SHOULD reuse `Kemeleon.DecodeCtxtR(payload[0..1658])` and
@@ -611,8 +622,13 @@ rejects the candidate outright (never credited or shown as refused).
 
 Recipient rules:
 
-* MUST NOT credit refused notes on hybrid-only diversifiers.
-* SHOULD display refused notes distinctly and allow sweeping.
+* MUST NOT credit refused notes on hybrid-only diversifiers (including Variant
+  0 coinbase outputs targeting a hybrid-only diversifier).
+* SHOULD display refused notes distinctly, suppress or clearly mark untrusted
+  memos on refused notes against phishing, and allow sweeping only under safe
+  isolation rules: sweeps MUST target a hybrid receiver, MUST NOT co-spend
+  refused notes with spendable notes (forbidding dust sweeps that cannot
+  self-fund Variant 1 fees), and SHOULD randomize sweep timing.
 * SHOULD use constant-time `ML-KEM.Decaps` and keep external behavior (requests,
   timing, sender responses) independent of decryption success beyond what
   scanning reveals today.
@@ -777,10 +793,16 @@ separated.
 ## Unbound receivers and policy-based ECDH refusal
 
 Raw hybrid receivers do not bind `(d, pk_d)` to `ek`: substituting `ek` breaks
-recipient decryption while `outCiphertext` recovery still succeeds (see [Sender recovery]).
-Because hybrid and ordinary Ironwood receivers share one full viewing key,
-ECDH-only downgrade refusal relies on wallet state or account policy tracking
-hybrid-only diversifier indices (consensus accepts ECDH-only outputs).
+recipient decryption while `outCiphertext` recovery still succeeds (see [Sender recovery]),
+and an adversary can trivially strip `scheme || ek` from a typecode `0x05`
+receiver to construct a valid `0x04` ECDH-only address targeting the same
+`(d, pk_d)`. Because hybrid and ordinary Ironwood receivers share one full
+viewing key, ECDH-only downgrade refusal relies on wallet state or an
+account-level hybrid-only policy tracking hybrid-only diversifier indices
+(consensus accepts ECDH-only outputs). Removing the automatic Variant 0
+coinbase credit exemption on hybrid-only diversifiers prevents a malicious
+miner from stripping `ek` and force-crediting a publicly visible ZIP 213
+zero-`ovk` coinbase output to a hybrid address.
 
 
 # Test Vectors
@@ -876,8 +898,8 @@ required.
   `ovk`-based seed recovery of channels at the cost of reusing the AEAD key
   input and exposing `tag_c` linkability to `ovk`/UIVK holders) or move to a
   domain-separated sibling KDF output, and define default hybrid-only
-  diversifier refusal policies for existing accounts sharing an Ironwood full
-  viewing key.
+  diversifier refusal policies (or whether to derive a dedicated `dk_hybrid`
+  from `raw_fvk` for stateless separation from legacy ECDH diversifiers).
 * **PCZT, hardware signers, and KEM migration.** Specify PCZT opaque-payload
   support, hardware-signer export of the NU9 Ironwood full viewing key,
   constant-time Kemeleon § 5.1 for constrained signers, automatic sweep policy,
