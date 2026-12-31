@@ -728,6 +728,22 @@ required.
   `d || pk_d || ek` (1,611 B), (2) 79-byte short receiver [^pki-pir], and (3)
   96-byte UIVK item `dk_ext || ivk_ext || kem_ivk_root_0`, forbidding
   co-inclusion with a classical Ironwood receiver in one Unified Address.
+* **Opt-in PIR discovery scheme under typecode `0x05`.** Specify a separate
+  scheme within ZIP 316 typecode `0x05` to signal when a receiver opts into PIR
+  payment discovery, and define how sending wallets interpret it. Sending
+  wallets—including non-PIR wallets that do not implement PIR themselves—would
+  populate `tag_0` (and follow-up tags) only when paying an address that
+  explicitly requests PIR discovery via that scheme, and would otherwise fill
+  `payload[1658..1690]` with 32 uniform random non-zero bytes for standard
+  hybrid addresses. This preserves unlinkability across repeated payments to
+  standard addresses, makes the `tag_0` privacy trade-off explicit and opt-in,
+  and lets wallets adopt PIR discovery independently.
+* **Bilateral follow-up channel tags (`tag_c`).** Move `channel_secret` and
+  counter-based follow-up tags `tag_c = lookup_c || bind_c` (`c >= 1`,
+  currently specified in [^payment-discovery]) into this ZIP so that all
+  conforming senders—including non-PIR wallets paying PIR-enabled addresses—use
+  uniform, unlinkable per-payment tags on follow-up payments instead of reusing
+  static `tag_0`.
 * **Hinoki `IronwoodJoinSplit` `ock` input.** Under Hinoki Variant 1 `(4, 1)`
   `IronwoodJoinSplit` outputs (which have no value commitment `cv_net`), the
   base `ock` input to `ock'` substitutes the JoinSplit `rho`-based `ock`
