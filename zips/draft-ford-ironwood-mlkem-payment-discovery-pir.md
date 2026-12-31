@@ -50,19 +50,21 @@ KEM incoming root (`kem_ivk_root_scope`)
 
 : A 32-byte scope-separated secret derived from the post-key-switch payment FVK
   `raw_fvk` (`scope = 0x00` for external, `0x01` for internal). Exporting
-  `dk_ext || ivk_ext || kem_ivk_root_0` (96 bytes) as an explicit ZIP 316 UIVK
-  item [^zip-0316] enables incoming-only payment discovery and decryption
+  `scheme || dk_ext || ivk_ext || kem_ivk_root_0` (97 bytes) as an explicit
+  ZIP 316 UIVK item [^zip-0316] enables incoming-only payment discovery and decryption
   without revealing `nk`, `ovk`, or internal change.
 
 Discovery tag
 
-: A mandatory 32-byte (256-bit) pseudorandom tag carried in bytes
-  `1658..1690` of every hybrid payment's fixed `1,690`-byte opaque payload
-  (including self-change) so that the recipient can retrieve its Kemeleon § 5.1
-  ciphertext and compact action fields privately via PIR without scanning
-  compact blocks or running blind trial decapsulation. Its leading 16 bytes
-  (`lookup = tag[0..16]`, `DISCOVERY_LOOKUP_BYTES = 16`) key PIR placement and
-  the `K = 4` cap; for channel and change tags, `tag[16..32]` binds to `cmx`.
+: A 32-byte (256-bit) tag carried in bytes `1658..1690` of a hybrid payment's
+  fixed `1,690`-byte opaque payload when paying a PIR-enabled receiver
+  (typecode `0x05` scheme `0x01` or short PKI-PIR receiver; standard scheme
+  `0x00` receivers carry 32 uniform random bytes per [^hybrid-mlkem1024]),
+  allowing the recipient to retrieve its Kemeleon § 5.1 ciphertext and compact
+  action fields privately via PIR without scanning compact blocks or running
+  blind trial decapsulation. Its leading 16 bytes (`lookup = tag[0..16]`,
+  `DISCOVERY_LOOKUP_BYTES = 16`) key PIR placement and the `K = 4` cap; for
+  channel and change tags, `tag[16..32]` binds to `cmx`.
 
 Adaptive discovery span
 
@@ -110,13 +112,14 @@ Ironwood variant 1 `(4, 1)` `IronwoodJoinSplit`):
 
 * **Trial-decryption-compatible fixed payload layout (`1,690` bytes).**
   Each hybrid payment payload (including self-change) places the Kemeleon § 5.1
-  rejection-sampling encoded ML-KEM-1024 ciphertext first, followed by a
-  mandatory 32-byte prefix-free discovery tag:
-  `encoded_ct(1,658) || tag(32)` (`1,498` B `VectorEncodeR(u)` + `160` B `c_2`
-  + `32` B `tag`). Non-PIR wallets decode and trial-decapsulate bytes
-  `0..1658` directly without implementing Discovery PIR, while mandatory tags
-  from all conforming senders guarantee PIR wallets never miss payments or
-  change. Non-hybrid actions carry `1,690` uniform random bytes (no throwaway
+  rejection-sampling encoded ML-KEM-1024 ciphertext first, followed by a 32-byte
+  tag slot: `encoded_ct(1,658) || tag(32)` (`1,498` B `VectorEncodeR(u)` +
+  `160` B `c_2` + `32` B `tag`). Standard scheme `0x00` addresses carry 32
+  uniform random bytes for compact scanning and trial decryption, while every
+  conforming sender (including non-PIR wallets that only issue scheme `0x00`
+  addresses) populates `tag_0` and `tag_c` when paying an opt-in PIR scheme
+  `0x01` address [^hybrid-mlkem1024], guaranteeing PIR recipients never miss
+  payments. Non-hybrid actions carry `1,690` uniform random bytes (no throwaway
   encapsulation required).
 * **Self-contained `1,858`-byte DiscoveryEntry (zero compact blocks, zero GetTransaction).** Each PIR slot packs the `1,690`-byte opaque payload,
   chain coordinates `(height, tx_index, action_index)`, global Ironwood
@@ -148,7 +151,7 @@ Ironwood variant 1 `(4, 1)` `IronwoodJoinSplit`):
   separate spending-key tree; a legacy pre-switch UFVK alone does not supply
   `raw_fvk`, so watch-only wallets, auditors, and hardware-wallet companion
   apps require the post-key-switch payment FVK (or an explicitly exported
-  96-byte hybrid UIVK item for incoming-only viewing). Uses `ZTxIdIrnPaylLeaf` / `ZTxIdIrnPaylList` (fixed `1,690` bytes,
+  97-byte hybrid UIVK item for incoming-only viewing). Uses `ZTxIdIrnPaylLeaf` / `ZTxIdIrnPaylList` (fixed `1,690` bytes,
   no length prefix), canonical `ironwood-hybrid-mlkem1024-v1` KDF
   personalizations, and the normative `DISCOVERY_GAP_LIMIT = 10` recovery
   window aligned with ZIP 333 [^zip-0333].
@@ -287,14 +290,17 @@ padding, and zero-value dummies) therefore carry `1,690` fresh CSPRNG uniform
 random bytes, requiring no throwaway ML-KEM encapsulation and no reserved
 prefix or tag values.
 
-## Prefix-free uniform payloads, mandatory tags, and shared anonymity set
+## Prefix-free uniform payloads, opt-in tags, and shared anonymity set
 
 Aligned with [^opaque-payloads] and [^hybrid-mlkem1024], every hybrid payment
 payload—including self-change—carries no cleartext magic prefix and consists
-solely of `encoded_ct(1,658) || tag(32)`. Making the discovery tag mandatory
-for all conforming senders (even scanning-only wallets) ensures PIR recipients
-never miss payments or change. Placing `encoded_ct` at byte offset `0` lets
-non-PIR wallets decode and trial-decapsulate `vOpaquePayloads[i][0..1658]`
+solely of `encoded_ct(1,658) || tag(32)`. Receivers opt into Discovery PIR by
+issuing typecode `0x05` scheme `0x01` addresses (or short PKI-PIR receivers),
+while standard scheme `0x00` addresses carry 32 random bytes. Requiring every
+conforming sender (including non-PIR wallets that only issue scheme `0x00`
+addresses) to populate `tag_0` and `tag_c` for scheme `0x01` receivers ensures
+PIR recipients never miss payments. Placing `encoded_ct` at byte offset `0`
+lets non-PIR wallets decode and trial-decapsulate `vOpaquePayloads[i][0..1658]`
 directly. Under the `+4` additional logical-action payload fee per output of
 [^opaque-payloads] ($\lceil 1690 / 500 \rceil = 4$, `5` marginal LA/output),
 PIR and non-PIR
@@ -325,8 +331,9 @@ silently overwritten.
 2. **Trial-decryption compatibility at outset:** Placing the `1,658`-byte
    Kemeleon § 5.1 encoded ciphertext at bytes `0..1658` MUST allow non-PIR
    wallets to decode and trial-decapsulate fixed `1,690`-byte payloads
-   directly, while mandatory 32-byte discovery tags on every hybrid payment
-   (including change) guarantee PIR discovery regardless of sender type.
+   directly, while requiring all conforming senders to populate 32-byte
+   discovery tags (`tag_0` and `tag_c`) for opt-in PIR receivers (scheme
+   `0x01`) guarantees PIR discovery regardless of sender type.
 3. **Self-contained entries:** Every `1,858`-byte `DiscoveryEntry` MUST carry
    `action_pos`, `nullifier`, `cmx`, `ephemeral_key`, and
    `encCiphertext[0..52]` so wallets execute zero compact-block scans and zero
@@ -391,8 +398,8 @@ $(\underline{\mathsf{ek}}_{\mathsf{scope}, j}, \underline{\mathsf{dk}}_{\mathsf{
 without payment-FVK-rooted derivation for any seed-recoverable address.
 
 For incoming-only viewing via ZIP 316 UIVK [^zip-0316], wallets explicitly
-export the 96-byte hybrid Ironwood IVK item
-`dk_ext || ivk_ext || kem_ivk_root_0` derived from the post-key-switch payment
+export the 97-byte hybrid Ironwood IVK item
+`scheme || dk_ext || ivk_ext || kem_ivk_root_0` derived from the post-key-switch payment
 FVK [^hybrid-mlkem1024] (ordinary legacy UFVK-to-UIVK conversion does not
 produce it). A UIVK holder derives every external receiver
 $(\underline{\mathsf{d}}_{0, j}, \underline{\mathsf{pk\_d}}_{0, j}, \underline{\mathsf{ek}}_{0, j})$,
@@ -418,7 +425,7 @@ with no cleartext type prefix:
 | --- | --- | ---: | --- |
 | `0..1498` | `r` | 1,498 | Kemeleon § 5.1 `VectorEncodeR(u, 4)` (11,981-bit big-endian integer, top 3 bits of byte `0` randomized) [^kemeleon-02] |
 | `1498..1658` | `c_2` | 160 | `ByteEncode_5(Compress_5(v))` (256 5-bit coefficients, $1/105$ rejection on zeros) |
-| `1658..1690` | `tag` | 32 | Mandatory 256-bit discovery tag (`DiscoveryTag`) |
+| `1658..1690` | `tag` | 32 | 256-bit tag slot (`DiscoveryTag` for scheme `0x01` / change; 32 random bytes for scheme `0x00`) |
 | **Total** | | **1,690** | Fixed JoinSplit output `vOpaquePayloads[i]` length (`1,658` B encoded ciphertext + `32` B tag) |
 
 Every discovery publisher tracks each block's starting global Ironwood
@@ -446,8 +453,10 @@ using `ZTxIdIrnPaylLeaf`, `ZTxIdIrnPaylList`, and `ZTxIdIrnJSpl_Hsh`
    `DiscoveryEntry`.
 
 **Sender Kemeleon § 5.1 retry rule.** Every conforming sender constructing a
-hybrid payment (including change) MUST include a mandatory 32-byte discovery
-tag and run the Kemeleon § 5.1 encapsulation retry loop specified in
+hybrid payment MUST populate `payload[1658..1690]` according to the receiver's
+typecode `0x05` delivery scheme in [^hybrid-mlkem1024] (`tag_0` / `tag_c` for
+scheme `0x01`, `change_tag_k` for PIR self-change, 32 uniform random bytes for
+scheme `0x00`) and run the Kemeleon § 5.1 encapsulation retry loop specified in
 [^hybrid-mlkem1024] (per-attempt encoding success probability $\approx 0.57$;
 expected `1.75` attempts; sanity cap `64` attempts). On any
 `Kemeleon.EncodeCtxtR` rejection, the sender MUST discard the candidate and
@@ -456,9 +465,14 @@ Non-hybrid actions carry `1,690` unfiltered uniform random bytes.
 
 ## Discovery tag derivation
 
+Discovery tags (`tag_0`, `channel_secret`, `tag_c`, and `change_tag_k`) are
+normatively defined in [^hybrid-mlkem1024] and summarized here for PIR table
+placement and lookup:
+
 ### First-contact tag (`tag_0`)
 
-For the initial payment to a recipient's PQ receiver
+For the initial payment to a recipient's PIR-enabled receiver (scheme `0x01` or
+short PKI-PIR receiver)
 $(\underline{\mathsf{d}}, \underline{\mathsf{pk\_d}}, \underline{\mathsf{D}})$:
 
 $$\mathsf{tag}_0 = \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \text{"zcash/ironwood/discovery/v1/first-contact\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{d}} \mathbin{\|} \underline{\mathsf{pk\_d}} \mathbin{\|} \underline{\mathsf{D}})$$
@@ -467,7 +481,8 @@ $$\mathsf{tag}_0 = \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \tex
 
 From the first-contact 32-byte hybrid $\underline{\mathsf{note\_key}}$ (learned on decryption or
 recovered via `ovk`), derive $\underline{\mathsf{channel\_secret}} = \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwChanSec1"},\; \underline{\mathsf{note\_key}})$.
-Subsequent payments along that channel SHOULD use monotonic counter $c \ge 1$:
+Stateful senders paying a scheme `0x01` receiver MUST advance monotonic counter
+$c \ge 1$ on subsequent payments along that channel [^hybrid-mlkem1024]:
 
 $$\begin{aligned}
 \mathsf{lookup}_c &= \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \text{"zcash/ironwood/discovery/v1/channel\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{channel\_secret}} \mathbin{\|} c_{\text{u64 LE}})[0..16] \\
@@ -477,9 +492,9 @@ $$\begin{aligned}
 
 ### Private self-change tag (`change_tag`)
 
-Every hybrid self-change output MUST carry a private self-change tag so that
-PIR wallets (and post-switch payment-FVK watch-only wallets) discover change
-even when a transaction was built by a scanning-only sender. Wallets derive a
+PIR-enabled wallets MUST tag hybrid self-change outputs with `change_tag_k` so
+that PIR wallets (and watch-only full-viewing-key wallets) discover change via
+PIR (non-PIR wallets MAY emit `change_tag_k` or 32 uniform random bytes per [^hybrid-mlkem1024]). Wallets derive a
 dedicated change-tag key from the internal KEM incoming root
 $\underline{\mathsf{kem\_ivk\_root}}_{1}$ (accessible to post-switch
 payment-FVK holders, but NOT to external-only UIVK or legacy pre-switch UFVK
@@ -578,7 +593,7 @@ Each segment table uses the native P8 `reinspiring` `4k8` geometry:
 | Offset | Field | Length (bytes) | Encoding |
 | --- | --- | ---: | --- |
 | `0..1658` | `encoded_kem_ciphertext` | 1,658 | Kemeleon § 5.1 encoded ML-KEM-1024 ciphertext (`1,498` B `r` + `160` B `c_2`) [^kemeleon-02] |
-| `1658..1690` | `tag` | 32 | Mandatory 256-bit `DiscoveryTag` |
+| `1658..1690` | `tag` | 32 | 256-bit `DiscoveryTag` (or 32 random bytes for scheme `0x00` / dummy outputs) |
 | `1690..1694` | `height` | 4 | `u32` LE block height |
 | `1694..1698` | `tx_index` | 4 | `u32` LE non-coinbase transaction index |
 | `1698..1702` | `action_index` | 4 | `u32` LE Ironwood JoinSplit output index in bundle (JoinSplit-then-output order) |
@@ -815,8 +830,8 @@ separate hybrid viewing-key tree. Because `raw_fvk` commits to the account's
 Bonsai key, a legacy (pre-switch) UFVK alone does not supply it, and ordinary
 UFVK-to-UIVK conversion does not produce the hybrid UIVK. Splitting
 `kem_ivk_root_0` (external) from `kem_ivk_root_1` (internal) enables
-incoming-only viewing via the explicitly exported 96-byte hybrid Ironwood UIVK
-item (`dk_ext || ivk_ext || kem_ivk_root_0`) without exposing `nk`, `ovk`, or
+incoming-only viewing via the explicitly exported 97-byte hybrid Ironwood UIVK
+item (`scheme || dk_ext || ivk_ext || kem_ivk_root_0`) without exposing `nk`, `ovk`, or
 `change_tag_key`. The accepted trade-offs are stateful/policy ECDH downgrade
 refusal (shared post-switch payment FVK with ordinary post-switch receivers),
 shared viewing-key compromise boundary on `raw_fvk` (while public-address DLP
@@ -836,7 +851,7 @@ lookups.
 ## Why `1,858`-byte entries and a `2,048` span target
 
 Each `1,858`-byte `DiscoveryEntry` packs the `1,690`-byte opaque payload
-(`1,658`-byte Kemeleon § 5.1 ciphertext + `32`-byte mandatory discovery tag),
+(`1,658`-byte Kemeleon § 5.1 ciphertext + `32`-byte tag slot),
 `12`-byte coordinates, `8`-byte `action_pos`, and `148`-byte compact action
 prefix. Four entries fit inside one `8,192`-byte row
 (`4 * 1,858 = 7,432` bytes plus `760` bytes of mandatory `0x00` padding),
@@ -911,8 +926,8 @@ PIR with zero compact blocks and zero `GetTransaction`.
   logarithms on public post-switch addresses recovers only `ivk`, not
   `raw_fvk`, and a legacy pre-switch UFVK alone supplies neither post-switch
   addresses nor ML-KEM keys); incoming-only viewers SHOULD receive only the
-  explicitly exported 96-byte hybrid UIVK item
-  (`dk_ext || ivk_ext || kem_ivk_root_0`). Wallet
+  explicitly exported 97-byte hybrid UIVK item
+  (`scheme || dk_ext || ivk_ext || kem_ivk_root_0`). Wallet
   implementations MUST NOT log or serialize `raw_fvk`, `kem_ivk_root_scope`,
   `kem_seed`, `dk`, `ss`, `channel_secret`, or `change_tag_key` in debug output, and MUST follow
   the Kemeleon § 5.1 constant-time and secret-randomness requirements of
@@ -1021,16 +1036,16 @@ Tag vectors (`common@7876b5ae` `hybrid-delivery-vectors.json`, `genesis_hash = 3
 * **ZIP 316 receiver and UIVK typecode registration (provisional `0x05` / `PQHybridIronwood`).**
   Provisional receiver typecode `0x05` (`PQHybridIronwood`) is currently
   unassigned in ZIP 316 [^zip-0316] and is NOT assigned unilaterally here;
-  coordinate formal ZIP 316 registration for hybrid receivers and the 96-byte
-  hybrid Ironwood UIVK item alongside [^hybrid-mlkem1024] and [^pki-pir].
-* **Static first-contact `tag_0` reuse and `aux` uniformity.** Multiple
-  first-contact payments to the same receiver currently reuse a static 32-byte
-  `tag_0` inside `aux`, which breaks the base hybrid ZIP's assumption that
-  the trailing 32 auxiliary bytes are uniformly indistinguishable from random
-  filler. Evaluate candidate mitigations (such as per-payment blinded or
-  ephemeral discovery tags, or dedicated first-contact ratcheting derived
-  from sender-supplied randomness or an oblivious counter) before
-  standardization.
+  coordinate formal ZIP 316 registration for typecode `0x05` (inline schemes
+  `0x00` and `0x01`, future short PKI-PIR receiver scheme, and the 97-byte
+  hybrid Ironwood UIVK item) alongside [^hybrid-mlkem1024] and [^pki-pir].
+* **Static first-contact `tag_0` reuse on public scheme `0x01` addresses.**
+  While standard scheme `0x00` addresses carry uniform random tag bytes and
+  follow-up payments to scheme `0x01` addresses switch to uniform `tag_c`
+  [^hybrid-mlkem1024], multiple first-contact payments to the same public
+  scheme `0x01` address still share static `tag_0`. Evaluate candidate
+  mitigations (such as per-donor diversified payment links or blinded
+  first-contact discovery tags) before standardization.
 * **Archival retention for vOpaquePayloads and "final" spans.** Coordinate
   minimum retention windows for indexers and cold-tier archival Discovery PIR
   hosts.
