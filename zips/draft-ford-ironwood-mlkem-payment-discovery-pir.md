@@ -213,8 +213,7 @@ four design challenges:
   withhold spans, replay stale maps, serve tampered rows, or induce retries.
 * A *passive chain observer* archives every on-chain transaction, any public
   `ZKR1` encapsulation key from [^pki-pir], and every fixed `1,690`-byte
-  opaque payload, and may hold a future cryptographically relevant quantum
-  computer (CRQC) capable of breaking Pallas discrete logarithms.
+  opaque payload, and may be able to compute discrete logarithms on Pallas.
 * A *spam or targeted-collision adversary* pays transaction fees to flood one
   discovery tag or random tags with Variant 1 `(4, 1)` outputs to force bucket
   segmentation or increase span count.
