@@ -145,7 +145,7 @@ Ironwood variant 1 `(4, 1)` `IronwoodJoinSplit`):
   ML-KEM-1024 keys from the account's post-key-switch payment full viewing key
   (`raw_fvk -> kem_ivk_root_scope -> kem_seed(scope, j)`, committing to the
   account's Bonsai key [^zip-0274]) rather than the pre-switch viewing key or a
-  separate `sk_hybrid` tree; a legacy pre-switch UFVK alone does not supply
+  separate spending-key tree; a legacy pre-switch UFVK alone does not supply
   `raw_fvk`, so watch-only wallets, auditors, and hardware-wallet companion
   apps require the post-key-switch payment FVK (or an explicitly exported
   96-byte hybrid UIVK item for incoming-only viewing). Uses `ZTxIdIrnPaylLeaf` / `ZTxIdIrnPaylList` (fixed `1,690` bytes,
@@ -368,7 +368,7 @@ $\underline{\mathsf{raw\_fvk}} = \mathsf{ak} \mathbin{\|} \mathsf{nk} \mathbin{\
 [^protocol-orchard-fvk] (which commits to the account's Bonsai key [^zip-0274]
 as defined by the NU9 accounts and key-switch specification, e.g.
 `SpendingKeys::payment_viewing_key` in `zakura-client-backend` [^hybrid-delivery];
-neither the pre-switch viewing key nor a separate `sk_hybrid` spending-key tree
+neither the pre-switch viewing key nor a separate spending-key tree
 is used). Because `raw_fvk` commits to the account's Bonsai key, a legacy
 (pre-switch) UFVK alone does NOT supply it: auditors, watch-only wallets, and
 hardware-wallet companion apps MUST be provisioned with the post-key-switch
@@ -410,7 +410,7 @@ Discovery-enabled payment outputs ride in the NU9 Hinoki Ironwood Variant 1
 JoinSplit-then-output order, no bundle-level length prefix, `ZTxIdIrnPaylLeaf`
 / `ZTxIdIrnPaylList` digest commitments without a list length prefix; unpaired
 spends such as inputs `2..9` of a `10×2` `KeySwitch10x2` JoinSplit emit no
-outputs or payloads, and retired pre-Hinoki variant 2 `(4, 2)` is rejected)
+outputs or payloads)
 with no cleartext type prefix:
 
 | Offset | Field | Length (bytes) | Encoding |
@@ -432,7 +432,7 @@ advancing `action_pos` rather than stalling block ingestion) in strict
 JoinSplit output position within the bundle. For Variant 1 `(4, 1)` wire
 framing (`n * 1,690` bytes for `n` total JoinSplit outputs with no length
 prefix), publishers and Enhance-compatible readers validate outer ZIP 248 maps,
-reject retired Variant `(4, 2)`, and recompute the Variant 1 `txid` commitment
+and recompute the Variant 1 `txid` commitment
 using `ZTxIdIrnPaylLeaf`, `ZTxIdIrnPaylList`, and `ZTxIdIrnJSpl_Hsh`
 [^opaque-payloads]. For each non-coinbase Variant 1 JoinSplit output:
 
@@ -568,7 +568,7 @@ completes and all segment tables for `anchor_height = tip - 2` (3 inclusive
 confirmations) are prepared. If a reorganization rolls back past
 `activation_height`, the publisher resets to its pre-activation state cleanly.
 
-Publishers and query hosts grow the span list dynamically (removing any fixed
+Publishers and query hosts grow the span list dynamically (with no fixed
 span-count cap) using a Head + Chunks map layout (`256` descriptors per chunk)
 and maintain a bounded LRU cache of prepared segment tables with off-lock
 preprocessing. Multi-year span compaction into a cold v2 archive tier is noted
@@ -807,11 +807,11 @@ a full pass finds no new matches.
 
 # Rationale
 
-## Why payment-FVK derivation over `sk_hybrid` and `DISCOVERY_GAP_LIMIT = 10`
+## Why payment-FVK derivation and `DISCOVERY_GAP_LIMIT = 10`
 
 Assuming Hinoki (PQ Ironwood), deriving per-diversifier ML-KEM-1024 keys from
 the account's post-key-switch payment FVK (`raw_fvk`) rather than the
-pre-switch viewing key or a separate `sk_hybrid` spending-key tree keeps one
+pre-switch viewing key or a separate spending-key tree keeps one
 post-switch balance per NU9 account and lets watch-only wallets, auditors, and
 hardware-wallet companion apps that import the post-key-switch payment FVK
 discover and decrypt incoming hybrid payments and internal change without a
@@ -824,10 +824,9 @@ item (`dk_ext || ivk_ext || kem_ivk_root_0`) without exposing `nk`, `ovk`, or
 `change_tag_key`. The accepted trade-offs are stateful/policy ECDH downgrade
 refusal (shared post-switch payment FVK with ordinary post-switch receivers),
 shared viewing-key compromise boundary on `raw_fvk` (while public-address DLP
-still yields only `ivk`, not `raw_fvk`), and bounded gap-window restoration. Setting
-`DISCOVERY_GAP_LIMIT = 10` reconciles the earlier illustrative `G = 20` value
-with ZIP 333's normative external discovery window $W_{\text{external}} = 10$
-[^zip-0333] and the companion wallet prototypes.
+still yields only `ivk`, not `raw_fvk`), and bounded gap-window restoration.
+`DISCOVERY_GAP_LIMIT = 10` matches ZIP 333's normative external discovery window
+$W_{\text{external}} = 10$ [^zip-0333].
 
 ## Why bucket-row segments
 
@@ -843,7 +842,7 @@ lookups.
 Each `1,858`-byte `DiscoveryEntry` packs the `1,690`-byte opaque payload
 (`1,658`-byte Kemeleon § 5.1 ciphertext + `32`-byte mandatory discovery tag),
 `12`-byte coordinates, `8`-byte `action_pos`, and `148`-byte compact action
-prefix. Four entries still fit inside one `8,192`-byte row
+prefix. Four entries fit inside one `8,192`-byte row
 (`4 * 1,858 = 7,432` bytes plus `760` bytes of mandatory `0x00` padding),
 eliminating both compact-block downloads and `GetTransaction` leakage via
 `wallet-pir` Enhance PIR (`/enhance/v1/query`). By contrast, the `1,952`-byte
@@ -861,7 +860,7 @@ approximation for uniform tags:
 * Probability all `MAX_SEEDS = 64` seeds fail:
   $(1 - 0.494)^{64} = 1.15 \times 10^{-19}$.
 
-Lowering the target from higher densities keeps almost every honest span in a
+Setting the target to `2,048` keeps almost every honest span in a
 single segment (`segment = 0`) while keeping hard cap
 `2,048 + 330 - 1 = 2,377` well below table capacity.
 
@@ -966,11 +965,11 @@ deterministic test coverage for:
   `MAX_SEGMENTS = 8`, `DISCOVERY_SPAN_ENTRIES_TARGET = 2,048`,
   `DISCOVERY_SPILL_BYTES_MAX = 4,416,466 B`), duplicate-tag stress tests
   (including 33, 340, and 2,377 entries), reorg rollback/genesis-replay parity,
-  and live native P8 HTTP round-trips inside `pir-query-server` verifying `404`
-  on removed routes and `200 OK` on chunk/spill routes.
+  and live native P8 HTTP round-trips inside `pir-query-server` verifying
+  `200 OK` on map, chunk, spill, setup, and query routes.
 
 Frozen cross-implementation hex vectors (16-byte `lookup = 0x55^16`) in
-`ironwood-shared` for the updated `1,858`-byte `DiscoveryEntry` layout
+`ironwood-shared` for the `1,858`-byte `DiscoveryEntry` layout
 (`encoded_kem_ct = 0x56^1658`, `tag = 0x55^32`, `760`-byte row padding) with
 `genesis_hash = 0x10^32`, `epoch_id = 0`, `public_sha256 = 0x30^32`, and 10
 entries at `height = 100`, `tx_index = 0..10`, `action_index = 0`,
