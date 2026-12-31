@@ -358,7 +358,7 @@ $\underline{\mathsf{raw\_fvk}} = \mathsf{ak} \mathbin{\|} \mathsf{nk} \mathbin{\
 [^protocol-orchard-fvk] (which commits to the account's Bonsai key [^zip-0274]
 as defined by the NU9 accounts and key-switch specification, e.g.
 `SpendingKeys::payment_viewing_key` in `zakura-client-backend` [^hybrid-delivery];
-neither the pre-switch viewing key nor a separate `sk_hybrid` spending-key tree
+neither the pre-switch viewing key nor a separate spending-key tree
 is used) via a scope-separated KEM incoming root ($\mathsf{scope} = \mathtt{0x00}$ for
 external receivers, $\mathtt{0x01}$ for internal):
 
@@ -437,11 +437,11 @@ Key registrations are carried in non-coinbase NU9 Hinoki Ironwood Variant 1
 `(4, 1)` `IronwoodJoinSplit` bundles [^opaque-payloads] (`bundleType = 4`,
 `bundleVariant = 1`, branch ID `0x3d9f4c21`), where every JoinSplit output
 carries a fixed `1,690`-byte entry in `vOpaquePayloads` in JoinSplit-then-output
-order with no bundle-level length prefix (reconciled to compact Kemeleon § 5.1
+order with no bundle-level length prefix (matching compact Kemeleon § 5.1
 `1,658`-byte ciphertexts plus `32`-byte mandatory discovery tags in
 [^hybrid-mlkem1024]; unpaired spends such as inputs `2..9` of a `10×2`
-`KeySwitch10x2` JoinSplit emit no outputs or payloads, and retired pre-Hinoki
-variant 2 `(4, 2)` is rejected). Each registration output encodes one key:
+`KeySwitch10x2` JoinSplit emit no outputs or payloads). Each registration
+output encodes one key:
 
 | Bytes | Field | Value / Type | Description |
 |------:|-------|--------------|-------------|
@@ -752,7 +752,7 @@ discovery entries strictly isolated.
 
 Assuming Hinoki (PQ Ironwood), deriving per-diversifier ML-KEM-1024 keys from
 the account's post-key-switch payment FVK (`raw_fvk`) instead of the pre-switch
-viewing key or a separate `sk_hybrid` subtree keeps one post-switch balance per
+viewing key or a separate spending-key subtree keeps one post-switch balance per
 NU9 account and lets watch-only wallets, auditors, and hardware-wallet
 companion apps that import the post-key-switch payment FVK view all hybrid and
 ordinary post-switch activity (a legacy pre-switch UFVK alone does not supply
@@ -824,8 +824,8 @@ Publishing unconditionally every 4 blocks ensures that the map document is a
 pure function of canonical chain state independent of local publisher restart
 history, and lets wallets enforce a strict freshness bound against stale-map
 replay. Aligning table sealing (`FINALITY_DEPTH_BLOCKS = 1000`) with Zebra's
-`MAX_BLOCK_REORG_HEIGHT` ensures that `"final"` tables never rewind, removing
-the need for `recovery_epoch` counters or `HTTP 410` invalidation flows.
+`MAX_BLOCK_REORG_HEIGHT` ensures that `"final"` tables never rewind, so no
+reorg-invalidation flow is needed.
 
 ## Permanent PIR memory amplification
 
@@ -945,8 +945,8 @@ The reference implementation includes deterministic test coverage for:
   depth-1,000 reorg truncation/replay, and live native P8 HTTP round-trips.
 
 Frozen cross-implementation hex vectors below depend only on the 1,568-byte
-FIPS 203 `ek` and 1,604-byte `DataEntry` (unchanged under `1,690`-byte opaque
-payloads; generated from `ironwood-shared` with `genesis_hash = 0x10^32`, `ek`
+FIPS 203 `ek` and 1,604-byte `DataEntry` (generated from `ironwood-shared`
+with `genesis_hash = 0x10^32`, `ek`
 constructed by `make_valid_ek(1)` where 12-bit coefficient pairs use
 `c0 = (i * 7 + 13) mod 3329`, `c1 = (i * 11 + 18) mod 3329` for pair
 `i in 0..512` and `rho = 0x04^32`, `table_index = 0`, `entries_count = 1`,
