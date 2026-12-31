@@ -139,11 +139,16 @@ Remaining privacy boundaries:
   note key `K_0`, any holder of the sender's `ovk` or the recipient's external
   UIVK can compute `channel_secret` and link subsequent `tag_c` payments on
   that channel.
-* **Bundle visibility and payload uniformity.** Among conforming wallets, every
-  Variant 1 `(4, 1)` `IronwoodJoinSplit` hybrid output carries a 1,658-byte compact Kemeleon § 5.1 ciphertext plus
-  32-byte tag (`1,690` B), and non-hybrid outputs (including padding) carry `1,690` uniform random bytes.
-  Parent consensus [^opaque-payloads] allows arbitrary bytes, so
-  non-conforming (or active Variant 0) bundles remain distinguishable.
+* **Bundle visibility and payload uniformity.** Among conforming wallets using
+  honestly generated encapsulation keys, every Variant 1 `(4, 1)`
+  `IronwoodJoinSplit` hybrid output carries a 1,658-byte compact Kemeleon § 5.1
+  ciphertext plus 32-byte tag (`1,690` B), and non-hybrid outputs (including
+  padding) carry `1,690` uniform random bytes. A malicious payee who constructs
+  a degenerate `ek` (for example, `t = [0x00]x1536`, which passes FIPS 203 § 7.2)
+  can watermark `c_2` (`payload[1498..1658]`) to distinguish outputs from
+  dummies and downgrade ML-KEM to ECDH-only; parsers reject trivially degenerate
+  keys as defense in depth. Parent consensus [^opaque-payloads] allows arbitrary
+  bytes, so non-conforming (or active Variant 0) bundles remain distinguishable.
 * **Address stripping, coinbase exposure, and sweeping.** Because typecode
   `0x05` carries raw `(d, pk_d)` in plaintext, a third party can strip
   `scheme || ek` and re-encode `(d, pk_d)` as an ECDH-only receiver (`0x04`).
@@ -367,7 +372,9 @@ any failure:
 * **ML-KEM-1024 encapsulation key (`ek`, FIPS 203 § 7.2 [^fips-203]).**
   Interpret the leading 1,536 bytes as 1,024 unsigned 12-bit little-endian
   integers, each strictly less than `3,329` (the trailing 32-byte seed is
-  unconstrained).
+  unconstrained). As defense in depth against degenerate-key watermarking,
+  parsers and senders MUST also reject trivially degenerate `ek` values whose
+  leading 1,024 coefficients are all equal (including all-zero `t = [0x00]x1536`).
 
 Wallets issue external hybrid receivers to payers (using scheme `0x00` by
 default, or scheme `0x01` when explicitly opting into PIR payment discovery)
@@ -754,6 +761,17 @@ computationally indistinguishable from uniform random bytes under Module-LWE.
 This follows from the Kemeleon reduction in [^gsv-2024] (§ 2.4) together with
 the round-3 Kyber proofs in [^mx-2023] (after [^gmp-2022]), assumed to carry
 over to FIPS 203 ML-KEM-1024 as in [^gsv-2024].
+
+Payload uniformity and ML-KEM confidentiality assume honest `ek` generation. A
+malicious payee who crafts a degenerate key such as `t = [0x00]x1536` (which
+passes FIPS 203 § 7.2) forces every `c_2` coefficient into `{0, 16}`, making
+`payload[1498..1658]` distinguishable from uniform dummies with probability
+$1 - 2^{-1024}$, letting passive observers recover `m` and `ss` directly
+(downgrading confidentiality to classical ECDH), and cutting Kemeleon
+acceptance roughly $3.1\times$ (`0.572` to `0.182`). Rejecting all-equal `t`
+coefficients in [Receivers] blocks the trivial all-zero and constant-polynomial
+cases, though general maliciously generated `ek` values remain a payee-chosen
+trust assumption.
 
 For the 32-byte tag (`payload[1658..1690]`), standard scheme `0x00` outputs
 carry fresh uniform random bytes, and `change_tag_k` and bilateral `tag_c` are
