@@ -549,7 +549,16 @@ unique paired input nullifier `rho` alongside `cmx`, `ephemeralKey`, and
 builds with fresh `rseed` and `m`) derive independent `ock'` keys under the
 fixed all-zero 12-byte nonce.
 
-For a hybrid note, `encCiphertext` encrypts the ordinary note plaintext under `K` with the standard AEAD and all-zero 12-byte nonce. With `ovk_use`, `outCiphertext` encrypts `pk_d || K` (64 bytes) under `ock'` with the same AEAD and nonce. Otherwise it is 80 random bytes. Each derived `K` and `ock'` MUST encrypt at most one plaintext under the fixed all-zero 12-byte nonce. Every other output uses ordinary Ironwood note encryption, with `ovk` / `ovk_internal` for payments and random `outCiphertext` for non-payments.
+For a hybrid note, `encCiphertext` encrypts the Ironwood note plaintext
+(lead byte `0x03`, with `esk`, `epk`, `rcm`, and `psi` derived from `rseed`
+and `rho` as for any Ironwood note [^ironwood-joinsplit]) under `K` using
+IETF ChaCha20-Poly1305 with `nonce = [0x00]x12` and empty associated data.
+With `ovk_use`, `outCiphertext` encrypts `pk_d || K` (64 bytes) under `ock'`
+with the same ChaCha20-Poly1305 parameters (`nonce = [0x00]x12`, empty
+associated data). Otherwise it is 80 random bytes. Each derived `K` and `ock'`
+MUST encrypt at most one plaintext under the fixed all-zero 12-byte nonce.
+Every other output uses ordinary Ironwood note encryption, with `ovk` /
+`ovk_internal` for payments and random `outCiphertext` for non-payments.
 
 ## Sending
 
@@ -629,27 +638,36 @@ nullifier as `rho`, restarting at `0` per JoinSplit, or compact 52-byte prefix),
 bundle variant, `1,690`-byte `payload` (mandatory for Variant 1 `(4, 1)`
 outputs; absent for Variant 0), and coinbase status:
 
-1. If Variant 1 `(4, 1)`, verify that the `1,690`-byte `payload` is present
+1. Parse `epk = KA^Orchard.ParsePublic(ephemeralKey)`. If `epk == ⊥`, reject
+   the output (no match) without calling `KA^Orchard.Agree`.
+2. If Variant 1 `(4, 1)`, verify that the `1,690`-byte `payload` is present
    (if a light-client RPC or server omits `payload` for a Variant 1 output,
    wallets MUST fail or retry fetching the payload and MUST NOT silently fall
    back to ECDH-only decryption), then decode
    `c = Kemeleon.DecodeCtxtR(payload[0..1658])` once for the output.
-2. For external then internal scope (skipping internal scope for an external UIVK):
+3. For external then internal scope (skipping internal scope for an external UIVK):
     1. If `c` exists, for each watched `dk_{scope,j}` in that scope (or the
        tag-matched `dk_{scope,j}`): compute `ss = ML-KEM.Decaps(dk_{scope,j}, c)`
-       and try hybrid decryption under `K` ([Note encryption]: full
-       ChaCha20-Poly1305 with zero 12-byte nonce, or compact 52-byte ChaCha20 at
-       block 1, offset 64), verifying `d == d_{scope,j}`, `ivk`, `cmx`, and
-       `ephemeralKey`. On match, return a credited hybrid note (full) or
-       unauthenticated hybrid candidate (compact) and stop.
+       and `K` ([Note encryption]), then decrypt `encCiphertext`:
+       * **Full output:** IETF ChaCha20-Poly1305 with key `K`,
+         `nonce = [0x00]x12`, and empty associated data.
+       * **Compact 52-byte prefix:** IETF ChaCha20 with key `K`,
+         `nonce = [0x00]x12`, and initial block counter `1` (equivalently byte
+         offset `64` from block `0`, with no further skip).
+       Parse the plaintext using paired input nullifier `rho`, verify
+       `leadByte == 0x03` and `d == d_{scope,j}`, derive `(rcm, psi, esk)` from
+       `(rseed, rho)`, and verify that the recomputed `cmx` and `ephemeralKey`
+       match the output (for both full and compact decryption). On match,
+       return a credited hybrid note (full) or unauthenticated hybrid candidate
+       (compact) and stop.
     2. If hybrid decryption missed and no ordinary match exists yet, run ordinary
        trial decryption with `ivk` and retain any match.
-3. If ordinary matched, return an unauthenticated candidate (compact). On full
+4. If ordinary matched, return an unauthenticated candidate (compact). On full
    outputs, credit if the output targets a legacy non-hybrid-only diversifier
    (or a historical Variant 0 non-coinbase output prior to hybrid-only
    designation under wallet policy); otherwise mark refused (including Variant
    0 coinbase outputs sent to a hybrid-only diversifier).
-4. Otherwise no match.
+5. Otherwise no match.
 
 Implementations SHOULD reuse `Kemeleon.DecodeCtxtR(payload[0..1658])` and
 `entry_hash` across candidate keys. Strictly for `scheme 0x01` receivers and
@@ -684,13 +702,19 @@ Recipient rules:
 ## Sender recovery
 
 The holder of `ovk` (external) or `ovk_internal` (change), including any holder
-of `raw_fvk`, recovers an output given the JoinSplit output and either the full
+of `raw_fvk`, recovers an output given the JoinSplit output, its paired
+JoinSplit input nullifier `rho` (32-byte wire encoding), and either the full
 `1,690`-byte `payload` or its 32-byte `ZTxIdIrnPaylLeaf` digest `entry_hash`:
 
 1. If `payload` or `entry_hash` is present, compute `entry_hash` (when given
-   `payload`), derive `ock` and `ock'` as in [Note encryption], decrypt
-   `outCiphertext` to `pk_d || K`, decrypt `encCiphertext` under `K`, and
-   verify `pk_d`, `cmx`, and `ephemeralKey`. On match, return as a hybrid note.
+   `payload`), derive `ock` (using `ovk_use`, `rho`, `cmx`, `ephemeralKey`) and
+   `ock'` as in [Note encryption], decrypt `outCiphertext` under `ock'` (IETF
+   ChaCha20-Poly1305, `nonce = [0x00]x12`, empty associated data) to
+   `pk_d || K`, verify canonical `KA^Orchard.ParsePublic(pk_d) ≠ ⊥`, decrypt
+   `encCiphertext` under `K` (same AEAD parameters), verify `leadByte == 0x03`,
+   derive `(rcm, psi, esk)` from `(rseed, rho)`, and verify that the recomputed
+   `cmx` and `ephemeralKey` (from `esk` and `DiversifyHash^Orchard(d)`) match
+   the output. On match, return as a hybrid note.
 2. Otherwise, or if step 1 fails, attempt ordinary recovery with `ovk` / `ovk_internal`.
 
 Recovery reads `K` directly without KEM secrets and MUST NOT be presented as
