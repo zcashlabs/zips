@@ -32,13 +32,15 @@ Kemeleon rejection-sampling ciphertext encoding
   bytes indistinguishable from uniform under Module-LWE (success $\approx 0.57$).
 
 Discovery tag
-: A 32-byte value in `payload[1658..1690]` of every hybrid payment: 32 uniform
-  random bytes for standard hybrid addresses (without Metadata Item `0xE3`),
-  or a structured tag (`tag_0`, `tag_c`, or `change_tag_k`) for addresses
-  opting into a future payment discovery PIR service via `MUST-understand`
-  Metadata Item `0xE3` (permitted in `tu` Unified Addresses and `uvi` Unified
-  Incoming Viewing Keys; prohibited in `zu` addresses) [^zip-316-pq-hybrid]
-  [^payment-discovery].
+: A 32-byte value in `payload[1658..1690]` of every hybrid output: 32 uniform
+  random bytes for standard external hybrid addresses (without Metadata Item
+  `0xE3`), a structured external tag (`tag_0` or `tag_c`) for addresses opting
+  into a future Private Information Retrieval (PIR) payment discovery service
+  via `MUST-understand` Metadata Item `0xE3` (permitted in `tu` Unified
+  Addresses and `uvi` Unified Incoming Viewing Keys; prohibited in `zu`
+  addresses) [^zip-316-pq-hybrid] [^payment-discovery], or an internal
+  self-change tag (`change_tag_k`, or 32 uniform random bytes) controlled by
+  wallet policy on internal index `j = 0`.
 
 Refused note
 : An ECDH-only note found on a diversifier index designated as hybrid-only
@@ -144,8 +146,15 @@ Remaining privacy boundaries:
   address-aware detection on a single payment and address-blind clustering of
   two or more `tag_0` payments) until stateful senders advance to `tag_c`.
   Because `channel_secret` derives from the first-contact note key `K_0`, any
-  holder of the sender's `ovk` or the recipient's external UIVK can compute
-  `channel_secret` and link subsequent `tag_c` payments on that channel.
+  holder of the sender's `ovk`, the recipient's `raw_fvk`, the recipient's
+  external UIVK, or a disclosed single-note `K_0` can compute `channel_secret`
+  and link subsequent `tag_c` payments on that channel. Similarly, internal
+  `change_tag_k` uses a deterministic 16-byte lookup prefix (`change_lookup_k`);
+  if two mined transactions reuse the same counter `k` (for example, when
+  multiple uncoordinated devices spend from one shared seed), they emit
+  identical 128-bit prefixes that link both transactions to any passive
+  observer, so uncoordinated multi-device wallets should emit 32 uniform random
+  tag bytes for self-change instead.
 * **Bundle visibility and payload uniformity.** Among conforming wallets using
   honestly generated encapsulation keys, every Variant 1 `(4, 1)`
   `IronwoodJoinSplit` hybrid output carries a 1,658-byte compact Kemeleon § 5.1
@@ -183,10 +192,12 @@ Remaining privacy boundaries:
   Ironwood full viewing key (supporting FVK viewing and a 97-byte UIVK item),
   with seed restoration over the normative 10-address gap window (ZIP 333
   [^zip-0333]).
-* Opt-in 32-byte discovery tags (`tag_0`, bilateral `tag_c`, and `change_tag_k`)
-  for PIR-enabled addresses, uniform random bytes for standard hybrid addresses,
-  and sender recovery from scoped `ovk` / `ovk_internal` given either the
-  `1,690`-byte payload or its 32-byte `ZTxIdIrnPaylLeaf` digest.
+* Opt-in 32-byte external discovery tags (`tag_0` and bilateral `tag_c`) for
+  `0xE3`-enabled PIR addresses, uniform random bytes for standard external
+  hybrid addresses, wallet-controlled `change_tag_k` (or uniform random bytes)
+  for internal self-change, and sender recovery from scoped `ovk` /
+  `ovk_internal` given either the `1,690`-byte payload or its 32-byte
+  `ZTxIdIrnPaylLeaf` digest.
 
 
 # Non-requirements
@@ -222,7 +233,7 @@ layout `encoded_ct || tag`:
 | --- | --- | ---: | --- |
 | `0..1498` | `r` | `1,498` | `VectorEncodeR(u, 4)`: 11,981-bit big-endian integer, top 3 bits of byte `0` randomized [^kemeleon-02] |
 | `1498..1658` | `c_2` | `160` | `ByteEncode_5(Compress_5(v))` (256 5-bit coefficients, $1/105$ rejection on zeros) |
-| `1658..1690` | `tag` | `32` | 32-byte tag slot (32 random bytes when `0xE3` is absent; `tag_0`, `tag_c`, or `change_tag_k` when opting into PIR discovery via `0xE3`) |
+| `1658..1690` | `tag` | `32` | 32-byte tag slot (32 random bytes for non-`0xE3` external outputs; `tag_0` or `tag_c` for `tu` outputs with Metadata Item `0xE3`; `change_tag_k` or 32 random bytes for internal self-change) |
 | **Total** | | **`1,690`** | Fixed `vOpaquePayloads[i]` (`1,658` B Kemeleon § 5.1 ciphertext + `32` B tag) |
 
 ## Constants
@@ -517,11 +528,15 @@ The sender writes `tag_c` into `payload[1658..1690]` before computing
 
 ### Self-change tag (`change_tag_k`)
 
-For internal self-change outputs (always targeting internal index `j = 0`),
-PIR-enabled wallets MUST assign a strictly increasing 64-bit counter $k \ge 0$
-(encoded as 8-byte little-endian $k_{\text{u64 LE}}$, incrementing sequentially
-across sharded change outputs in JoinSplit-then-output order) and set
-`tag = change_tag_k`:
+Internal self-change tag mode is controlled by wallet policy on internal index
+`j = 0`, independent of Metadata Item `0xE3`. For internal self-change outputs
+(always targeting internal index `j = 0`), PIR-enabled wallets MUST compute the
+final JoinSplit output ordering and extracted note commitment
+$\underline{\mathsf{cmx}}$ first, assign a strictly increasing 64-bit counter
+$k \ge 0$ (encoded as 8-byte little-endian $k_{\text{u64 LE}}$, incrementing
+sequentially across sharded change outputs in JoinSplit-then-output order), and
+write `tag = change_tag_k` into `payload[1658..1690]` before computing
+`entry_hash` and `K`:
 
 $$\begin{aligned}
 \mathsf{change\_lookup}_k &= \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \text{"zcash/ironwood/discovery/v1/change\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{change\_tag\_key}} \mathbin{\|} k_{\text{u64 LE}})[0..16] \\
@@ -529,12 +544,41 @@ $$\begin{aligned}
 \mathsf{change\_tag}_k &= \mathsf{change\_lookup}_k \mathbin{\|} \mathsf{change\_bind}_k
 \end{aligned}$$
 
-On seed restore or PIR discovery, wallets holding `change_tag_key` watch
-`change_lookup_k` over `CHANNEL_GAP_WINDOW = 20` counters past the highest
-seen counter (`0..=19` initially) plus up to `20` skipped counters, verify
-full `change_tag_k` against `cmx` in constant time, and decrypt with
-`dk_{1,0}`. Non-PIR wallets MAY emit `change_tag_k` (to support future PIR
-restoration) or fill `payload[1658..1690]` with 32 fresh uniform random bytes.
+Self-change counter and restoration rules:
+
+* **Counter monotonicity, persistence, and rollback.** Wallets emitting
+  `change_tag_k` MUST NOT reuse a counter $k$ across two transactions that
+  could both be mined, and MUST persist reserved counters (together with
+  pending transaction IDs and expiry heights) before broadcast so crashes,
+  restarts, and unmined transactions do not collide. On chain rollback, wallets
+  MUST retain reserved counters of rolled-back transactions that remain
+  mineable as pending until their expiry height passes or a conflicting spend
+  is confirmed, rather than discarding and reusing them.
+* **Gap-window ceiling.** Wallets emitting `change_tag_k` MUST keep allocated
+  counters within `highest_mined_k + CHANNEL_GAP_WINDOW` (counters `0..=19`
+  before the first mined self-change output). If building additional
+  self-change outputs (for example, under multi-note change sharding with
+  multiple pending transactions) would exceed that ceiling, the wallet MUST
+  either defer broadcast until pending transactions mine or expire, or fall
+  back to 32 fresh uniform random tag bytes for those outputs. Self-change
+  outputs carrying random tag bytes are invisible to PIR-only seed restore and
+  require full scanning to recover.
+* **Multi-device single-writer assumption and duplicate-counter scanning.**
+  Deterministic `change_tag_k` allocation assumes a single coordinated writer
+  per account seed. Wallets sharing a seed across uncoordinated devices MUST
+  NOT emit `change_tag_k` unless counters are coordinated or partitioned, and
+  SHOULD instead fill `payload[1658..1690]` with 32 fresh uniform random bytes.
+  On seed restore or PIR discovery, wallets holding `change_tag_key` MUST watch
+  `change_lookup_k` over `CHANNEL_GAP_WINDOW = 20` counters past the highest
+  seen counter (`0..=19` initially) plus up to `20` skipped counters (evicting
+  the lowest-numbered skipped counter if more than `20` are outstanding), MUST
+  verify all 32 bytes of `change_tag_k` against `cmx` in constant time before
+  decapsulating with `dk_{1,0}`, and SHOULD retain recently matched counters
+  against duplicate-prefix collisions (or fall back to full scanning) rather
+  than retiring a counter after a single match.
+* **Non-PIR wallets.** Non-PIR wallets MAY emit `change_tag_k` (following all
+  counter rules above to support future PIR restoration) or fill
+  `payload[1658..1690]` with 32 fresh uniform random bytes.
 
 ## Kemeleon § 5.1 ciphertext encoding and retry loop
 
@@ -897,7 +941,12 @@ trust assumption.
 For the 32-byte tag (`payload[1658..1690]`), standard non-`0xE3` outputs carry
 fresh uniform random bytes, and `change_tag_k` and bilateral `tag_c` are
 indistinguishable from uniform random 32-byte strings assuming secret keys,
-fresh counters, and BLAKE2b PRF security. Static `tag_0` on opt-in
+fresh counters, and BLAKE2b PRF security. Reusing a counter (`k` in
+`change_tag_k`, such as across uncoordinated multi-device wallets sharing one
+seed, or `c` in `tag_c`) emits an identical 128-bit lookup prefix across both
+mined outputs, linking them to any passive, address-blind observer with
+probability $1 - 2^{-128}$; uncoordinated multi-device wallets should therefore
+use 32 random tag bytes for self-change. Static `tag_0` on opt-in
 `0xE3`-enabled `tu` addresses, however, can be computed by anyone who knows
 the receiver `(d, pk_d, D)`, making first-contact (and stateless-sender)
 `tag_0` payloads distinguishable from dummy payloads and linking repeated
