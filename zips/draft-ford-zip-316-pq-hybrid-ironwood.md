@@ -97,17 +97,31 @@ The privacy properties below are stated by adversarial role:
   `0x01`, `0x02`, `0x03`, or `0x04`) and silently downgrading note
   confidentiality: a legacy Consumer finds no recognized receiver and fails
   closed.
-* **Active intermediary (address stripping and diversifier reuse).** Because
-  Typecode `0x05` embeds the 43-byte Pallas address `d || pk_d` in plaintext
-  (derived from the account's shared `dk_ext || ivk_ext`), the sole-item rule
-  does *not* stop an active attacker from stripping `scheme || scheme_data`
-  and re-encoding `d || pk_d` as a classical Ironwood/Orchard address.
-  Furthermore, reusing the same diversifier index $j$ for both a classical UA
-  and a Typecode `0x05` UA deterministically links both addresses via identical
-  `d || pk_d`. Producers therefore avoid reusing diversifier indices across
-  classical and Typecode `0x05` addresses (enforced in [Specification]), and
-  refusal of classical downgrade outputs relies on wallet policy as specified
-  in [^hybrid-mlkem1024].
+* **Active intermediary (address stripping, `0xE3` injection/stripping, and diversifier reuse).**
+  Because Typecode `0x05` embeds the 43-byte Pallas address `d || pk_d` in
+  plaintext (derived from the account's shared `dk_ext || ivk_ext`), the
+  sole-item rule does *not* stop an active attacker from stripping
+  `scheme || scheme_data` and re-encoding `d || pk_d` as a classical
+  Ironwood/Orchard address. Similarly, because `0xE3` carries only the public
+  `discovery_version` byte alongside the same `0x05` payload, an active
+  intermediary can rewrite a `zu` (`0x05`) address into a `tu` (`0x05` + `0xE3`)
+  address (forcing honest senders to emit linkable `tag_0` values) or strip
+  `0xE3` from a `tu` address into `zu` (causing PIR-only light wallets to miss
+  incoming payments). Furthermore, reusing the same diversifier index $j$
+  across classical, `zu` (`0x05`), and `tu` (`0x05` + `0xE3`) UAs for the same
+  account deterministically links those addresses via identical `d || pk_d`.
+  Stateful wallets avoid reusing $j$ across those address classes (see
+  [Specification]), though stateless UIVK derivation accepts caller-chosen $j$
+  and cannot enforce cross-device non-reuse; refusal of classical downgrade
+  outputs relies on wallet policy as specified in [^hybrid-mlkem1024].
+* **Quantum-capable adversary (CRQC / harvest-now, decrypt-later).** Because
+  Typecode `0x05` embeds classical `d || pk_d` derived from a single
+  account-wide `ivk_ext`, a cryptographically relevant quantum computer
+  breaking Pallas discrete logarithms on any single published `0x05` (or
+  classical) address recovers `ivk_ext` and collapses off-chain diversifier
+  unlinkability across all $2^{88}$ addresses of the account (and decrypts
+  classical Ironwood notes). ML-KEM-1024 (`scheme 0x00`) still preserves
+  post-quantum note confidentiality for hybrid outputs.
 * **Address-blind and address-aware chain observers (`zu` vs. `tu` + `0xE3`).**
   Under `zu` (Typecode `0x05` without `0xE3`), `scheme 0x00` outputs carry a
   Kemeleon-encoded ciphertext plus 32 uniform random bytes inside Variant 1
@@ -116,13 +130,14 @@ The privacy properties below are stated by adversarial role:
   length and relying on the Module-LWE, Kemeleon, and key-derivation security
   assumptions of [^hybrid-mlkem1024], `zu` transactions satisfy ZIP 316's `zu`
   indistinguishability rule. When Metadata Item `0xE3` is attached (permitted
-  only in `tu` addresses), first-contact payments carry a static `tag_0`: an
-  address-aware observer can detect even a single first-contact payment, and an
-  address-blind chain observer can cluster two or more first-contact payments
-  to the same address because identical `tag_0` values collide with probability
-  $1$ (versus $2^{-256}$ for random bytes). Requiring `tu` for `0xE3` makes this
-  privacy trade-off visible in the address prefix and forces non-supporting
-  senders to fail closed.
+  only in `tu` addresses), first-contact payments—and *every* repeat payment
+  from stateless senders such as exchanges, custodians, or restored wallets—
+  carry a static `tag_0`: an address-aware observer can detect even a single
+  such payment, and an address-blind chain observer can cluster two or more
+  `tag_0` payments to the same address because identical `tag_0` values collide
+  with probability $1$ (versus $2^{-256}$ for random bytes). Requiring `tu` for
+  `0xE3` makes this privacy trade-off visible in the address prefix and forces
+  non-supporting senders to fail closed.
 * **Untrusted lightwallet and PIR servers.** Submitting plaintext `tag_0` or
   `tag_c` queries to an untrusted server links client network identity to
   recipient transactions; private lookup requires genuine PIR or local
@@ -181,7 +196,7 @@ quoted blocks below to reStructuredText matching `zips/zip-0316.rst`).
 ### Changes to "Encoding of Unified Addresses"
 
 In the **Encoding of Unified Addresses** section of ZIP 316 [^zip-0316], in
-the list of Shielded Receiver Encodings (following the entry for Typecode
+the list of Receiver Encodings (following the entry for Typecode
 $\mathtt{0x04}$ / ZIP 273 PQ transparent receivers), add:
 
 > * For Revision 2, Typecode $\mathtt{0x05}$ — a PQ Hybrid Ironwood Shielded
@@ -215,16 +230,24 @@ following subsection:
 > non-Metadata Item of a Revision 2 Unified Address (HRP `zu` / `zutest` /
 > `zuregtest`, or `tu` / `tutest` / `turegtest` when accompanied by a
 > `tu`-only Metadata Item such as `0xE3`). Producers MUST NOT include Typecode
-> $\mathtt{0x05}$ in a Revision 0 Unified Address, MUST NOT combine Typecode
-> $\mathtt{0x05}$ with any other Receiver Item (including transparent,
-> Sapling, Orchard, PQ transparent, Experimental, or unrecognized non-Metadata
-> Items), and MUST NOT reuse a diversifier index $j$ across both a classical
-> Unified Address and a Typecode $\mathtt{0x05}$ Unified Address.
+> $\mathtt{0x05}$ in a Revision 0 Unified Address and MUST NOT combine Typecode
+> $\mathtt{0x05}$ with any other non-Metadata Item (i.e., any Item whose
+> Typecode $t \neq \mathtt{0x05}$ lies outside ZIP 316's Metadata range
+> $\mathtt{0xC0..=0xFC}$, including transparent, Sapling, Orchard, PQ
+> transparent, Experimental $\mathtt{0xFFFA..=0xFFFF}$, or unrecognized
+> non-Metadata Items). Stateful wallet Producers managing an account with a
+> shared $(\underline{\mathsf{dk}}_{\mathsf{ext}}, \underline{\mathsf{ivk}}_{\mathsf{ext}})$
+> MUST NOT reuse a diversifier index $j$ across classical Unified Addresses,
+> `zu` Typecode $\mathtt{0x05}$ Unified Addresses, and `tu` Typecode
+> $\mathtt{0x05}$ + $\mathtt{0xE3}$ Unified Addresses for that account.
 >
 > Consumers that recognize Typecode $\mathtt{0x05}$ MUST reject the entire
 > Unified Address if any of the following hold:
 >
-> * Typecode $\mathtt{0x05}$ appears alongside any other non-Metadata Item;
+> * Typecode $\mathtt{0x05}$ appears alongside any other non-Metadata Item
+>   (any Item with Typecode $t \neq \mathtt{0x05}$ outside $\mathtt{0xC0..=0xFC}$,
+>   including Experimental Typecodes $\mathtt{0xFFFA..=0xFFFF}$ and unrecognized
+>   non-Metadata Typecodes);
 > * Typecode $\mathtt{0x05}$ appears in a Revision 0 Unified Address;
 > * $\mathtt{length} < 44$;
 > * $\mathtt{address} = \underline{\mathsf{d}} \mathbin{\|} \underline{\mathsf{pk\_d}}$
@@ -233,28 +256,32 @@ following subsection:
 >   (equivalently, $\underline{\mathsf{pk\_d}}$ does not canonically encode a
 >   non-identity Pallas point in $\mathbb{P}^*$);
 > * $\mathtt{scheme}$ is recognized by the Consumer and $\mathtt{scheme\_data}$
->   fails that scheme's length or validation rules (for $\mathtt{scheme} = \mathtt{0x00}$,
->   $\mathtt{length} \neq 1{,}612$ or $\underline{\mathsf{ek}}$ fails the
->   FIPS 203 § 7.2 [^fips-203] and non-degeneracy checks—rejecting any
->   $\underline{\mathsf{ek}}$ whose leading 1,024 12-bit coefficients are all
->   equal, including all-zero $t$—as specified in [^hybrid-mlkem1024]).
+>   fails the length or key-validation rules defined by that scheme's
+>   specification (for $\mathtt{scheme} = \mathtt{0x00}$, $\mathtt{length} \neq 1{,}612$
+>   or $\underline{\mathsf{ek}}$ fails the FIPS 203 § 7.2 [^fips-203] and
+>   non-degeneracy validation defined normatively in [^hybrid-mlkem1024]).
 >
 > Consumer APIs MUST NOT expose the inner $\mathtt{address}$
 > ($\underline{\mathsf{d}} \mathbin{\|} \underline{\mathsf{pk\_d}}$) of a
-> Typecode $\mathtt{0x05}$ Item as a standalone classical Receiver.
+> Typecode $\mathtt{0x05}$ Item as a standalone classical Receiver. Low-level
+> structural wire codecs (such as address-parsing libraries without curve or
+> KEM dependencies) MAY defer Pallas and KEM key validation to a higher-level
+> validating Consumer, provided unvalidated decodes are never treated as
+> payable.
 >
 > Generic UA parsing, re-encoding, and address-storage libraries that recognize
 > Typecode $\mathtt{0x05}$ MUST NOT reject a Unified Address solely because
-> $\mathtt{scheme}$ is unrecognized ($\mathtt{0x01}$ through $\mathtt{0xFF}$):
-> they MUST preserve the full Item bytes verbatim without imposing a length on
-> $\mathtt{scheme\_data}$, so re-encoding reproduces the canonical Unified
-> Address. Senders, exchanges, and memory-constrained hardware devices MAY
-> reject an unrecognized $\mathtt{scheme}$ at payment or import time with an
-> explicit unsupported-scheme error (and hardware devices MAY enforce
-> documented buffer limits). Senders MUST refuse to pay any rejected Unified
-> Address or any Typecode $\mathtt{0x05}$ Receiver with an unrecognized
-> $\mathtt{scheme}$, and MUST NOT fall back to a different scheme or to
-> classical ECDH-only delivery.
+> $\mathtt{scheme}$ is unrecognized (not assigned in *Typecode `0x05` Scheme
+> Sub-Registry*): they MUST preserve the full Item bytes verbatim without
+> imposing a scheme-specific length on $\mathtt{scheme\_data}$ (beyond
+> $\mathtt{length} \ge 44$ and ZIP 316's `F4Jumble` bounds), so re-encoding
+> reproduces the canonical Unified Address. Senders, exchanges, and
+> memory-constrained hardware devices MAY reject an unrecognized
+> $\mathtt{scheme}$ at payment or import time with an explicit
+> unsupported-scheme error (and hardware devices MAY enforce documented buffer
+> limits). Senders MUST refuse to pay any rejected Unified Address or any
+> Typecode $\mathtt{0x05}$ Receiver with an unrecognized $\mathtt{scheme}$, and
+> MUST NOT fall back to a different scheme or to classical ECDH-only delivery.
 
 ### Changes to "Encoding of Unified Full/Incoming Viewing Keys"
 
@@ -288,7 +315,7 @@ Immediately after the *PQ Viewing Key Items* subsection, add:
 > * $\underline{\mathsf{dk}}_{\mathsf{ext}} : \mathtt{byte[32]}$ and
 >   $\underline{\mathsf{ivk}}_{\mathsf{ext}} : \mathtt{byte[32]}$ — the
 >   64-byte external Ironwood incoming viewing key encoded per
->   [^protocol-orchard-ivk] (with $\mathsf{LEOS2IP}(\underline{\mathsf{ivk}}_{\mathsf{ext}}) \in \{1, \dots, q_{\mathbb{P}} - 1\}$)
+>   [^protocol-orchard-ivk] (with $\mathsf{LEOS2IP}_{256}(\underline{\mathsf{ivk}}_{\mathsf{ext}}) \in \{1, \dots, q_{\mathbb{P}} - 1\}$)
 >   and derived from the account's Ironwood full viewing key `raw_fvk` per
 >   [^hybrid-mlkem1024].
 > * $\underline{\mathsf{kem\_ivk\_root}}_{0} : \mathtt{byte[32]}$ — the
@@ -298,31 +325,53 @@ Immediately after the *PQ Viewing Key Items* subsection, add:
 > Producers MUST NOT include Typecode $\mathtt{0x05}$ in a Revision 0 UVK,
 > MUST NOT include Typecode $\mathtt{0x05}$ in a UFVK (until a future ZIP
 > defines a Typecode $\mathtt{0x05}$ FVK Encoding), and MUST NOT combine
-> Typecode $\mathtt{0x05}$ with any other non-Metadata Viewing Key Item in a
-> UIVK.
+> Typecode $\mathtt{0x05}$ with any other non-Metadata Item in a UIVK.
 >
-> Consumers that recognize Typecode $\mathtt{0x05}$ MUST reject the entire
-> Unified Incoming Viewing Key if any of the following hold:
+> Consumers that recognize Typecode $\mathtt{0x05}$ MUST reject any Revision 0
+> UVK (`uview` or `uivk`) containing Typecode $\mathtt{0x05}$, and MUST reject
+> an entire Revision 2 Unified Incoming Viewing Key if any of the following
+> hold:
 >
-> * Typecode $\mathtt{0x05}$ appears in a Revision 0 UVK;
-> * Typecode $\mathtt{0x05}$ appears alongside any other non-Metadata Item;
+> * Typecode $\mathtt{0x05}$ appears alongside any other non-Metadata Item
+>   (any Item with Typecode $t \neq \mathtt{0x05}$ outside $\mathtt{0xC0..=0xFC}$,
+>   including Experimental Typecodes $\mathtt{0xFFFA..=0xFFFF}$ and unrecognized
+>   non-Metadata Typecodes);
 > * $\mathtt{length} < 30$ (the minimum Item length required for a standalone
 >   sole-item UIVK to satisfy ZIP 316's 48-byte `F4Jumble` lower bound:
 >   $1 + 1 + 30 + 16 = 48$);
 > * $\mathtt{scheme}$ is recognized by the Consumer and fails that scheme's
 >   length or canonical key validation (for $\mathtt{scheme} = \mathtt{0x00}$,
->   $\mathtt{length} \neq 97$ or $\underline{\mathsf{dk}}_{\mathsf{ext}} \mathbin{\|} \underline{\mathsf{ivk}}_{\mathsf{ext}}$
->   fails canonical parsing per [^protocol-orchard-ivk]).
+>   $\mathtt{length} \neq 97$, $\underline{\mathsf{dk}}_{\mathsf{ext}} \mathbin{\|} \underline{\mathsf{ivk}}_{\mathsf{ext}}$
+>   fails canonical parsing per [^protocol-orchard-ivk], or
+>   $\mathsf{LEOS2IP}_{256}(\underline{\mathsf{ivk}}_{\mathsf{ext}}) \notin \{1, \dots, q_{\mathbb{P}} - 1\}$).
 >
-> Consumers that encounter Typecode $\mathtt{0x05}$ in a Revision 2 UFVK
-> follow ZIP 316's standard unrecognized-Item handling (ignoring the reserved
-> FVK Item rather than permanently rejecting it, so a future ZIP may define a
-> Typecode $\mathtt{0x05}$ UFVK Item without breaking deployed parsers).
+> Consumers that encounter Typecode $\mathtt{0x05}$ in a Revision 2 UFVK MUST
+> treat it as an unrecognized Item per ZIP 316 (ignoring the reserved Item
+> rather than rejecting the UFVK). Any future ZIP assigning a Typecode
+> $\mathtt{0x05}$ FVK Encoding in Revision 2 UFVKs MUST either enforce
+> sole-item placement or pair it with a `MUST-understand` Metadata Item so
+> deployed parsers cannot silently strip `0x05` from a multi-item UFVK.
+>
+> Consumer APIs MUST NOT expose the inner
+> $\underline{\mathsf{dk}}_{\mathsf{ext}} \mathbin{\|} \underline{\mathsf{ivk}}_{\mathsf{ext}}$
+> of a Typecode $\mathtt{0x05}$ UIVK Item as a standalone classical Ironwood
+> Incoming Viewing Key, MUST NOT derive standalone classical Receivers from a
+> Typecode $\mathtt{0x05}$ UIVK, and MUST NOT silently credit classical-only
+> (non-hybrid) Ironwood outputs discovered via $\underline{\mathsf{ivk}}_{\mathsf{ext}}$
+> without enforcing the classical-downgrade policy of [^hybrid-mlkem1024].
+>
+> For watch-only account deduplication, a Typecode $\mathtt{0x05}$ UIVK's
+> canonical account identity is $(\mathtt{scheme}, \mathtt{scheme\_ivk\_data})$
+> modulo Metadata Items (such as $\mathtt{0xC0}$ or $\mathtt{0xE3}$). Wallets
+> importing a second Typecode $\mathtt{0x05}$ UIVK with identical
+> $(\mathtt{scheme}, \mathtt{scheme\_ivk\_data})$ MUST merge Metadata Items
+> and scanning capabilities into the existing account rather than creating a
+> duplicate account.
 >
 > Generic UVK parsing and storage libraries that recognize Typecode
 > $\mathtt{0x05}$ MUST NOT reject an otherwise valid Revision 2 UIVK solely
-> because $\mathtt{scheme}$ is unrecognized ($\mathtt{0x01}$ through
-> $\mathtt{0xFF}$): they MUST preserve the Item verbatim, MUST NOT derive
+> because $\mathtt{scheme}$ is unrecognized (not assigned in *Typecode `0x05`
+> Scheme Sub-Registry*): they MUST preserve the Item verbatim, MUST NOT derive
 > addresses from it, and MUST NOT claim incoming scan coverage for it.
 > Watch-only wallet importers and hardware companion apps MAY reject an
 > unrecognized UIVK $\mathtt{scheme}$ at import time with an explicit
@@ -342,11 +391,18 @@ In the **Metadata Items** section of ZIP 316 [^zip-0316], immediately after
 > Its Item value is a single byte:
 >
 > * $\mathtt{discovery\_version} : \mathtt{byte}$ — the discovery tag protocol
->   version. Version $\mathtt{0x01}$ selects the `tag_0` / `tag_c` discovery
->   tag protocol specified in [^hybrid-mlkem1024]. Values $\mathtt{0x00}$ and
->   $\mathtt{0x02}$ through $\mathtt{0xFF}$ are unassigned.
+>   version (1-indexed; $\mathtt{0x00}$ is reserved as invalid). Version
+>   $\mathtt{0x01}$ selects the `tag_0` / `tag_c` discovery tag protocol
+>   specified in [^hybrid-mlkem1024] for Typecode $\mathtt{0x05}$
+>   $\mathtt{scheme} = \mathtt{0x00}$ (and any future `scheme` that explicitly
+>   declares $\mathtt{0xE3}$ version $\mathtt{0x01}$ compatibility). Values
+>   $\mathtt{0x00}$ and $\mathtt{0x02}$ through $\mathtt{0xFF}$ are unassigned;
+>   additions are made via `2xxx`-series Update ZIPs applied by the ZIP Editors
+>   upon transition to `Proposed` status.
 >
-> Producers MAY include Typecode $\mathtt{0xE3}$ only in:
+> Producers MUST use only assigned $\mathtt{discovery\_version}$ values paired
+> with a compatible Typecode $\mathtt{0x05}$ $\mathtt{scheme}$, and MAY
+> include Typecode $\mathtt{0xE3}$ only in:
 >
 > * a Revision 2 `tu` / `tutest` / `turegtest` Unified Address whose sole
 >   non-Metadata Item is Typecode $\mathtt{0x05}$ (`PQ Hybrid Ironwood`), or
@@ -355,25 +411,43 @@ In the **Metadata Items** section of ZIP 316 [^zip-0316], immediately after
 >
 > Producers MUST NOT include Typecode $\mathtt{0xE3}$ in a `zu` Unified
 > Address, in a Revision 0 Unified Address or UVK, in a UFVK, or in any
-> Unified Address or UIVK that does not contain Typecode $\mathtt{0x05}$.
+> Unified Address or UIVK where Typecode $\mathtt{0x05}$ is not the sole
+> non-Metadata Item.
 >
-> Because Typecode $\mathtt{0xE3}$ is a MUST-understand Metadata Item, any
+> Because Typecode $\mathtt{0xE3}$ is a `MUST-understand` Metadata Item, any
 > Revision 2 Consumer that does not recognize $\mathtt{0xE3}$ MUST reject the
-> entire Unified Address or UIVK per ZIP 316. Consumers that recognize
-> Typecode $\mathtt{0xE3}$ MUST reject the entire Unified Address or UIVK if
+> entire Unified Address or UVK per ZIP 316. Consumers that recognize
+> Typecode $\mathtt{0xE3}$ MUST reject the entire Unified Address or UVK if
 > $\mathtt{length} \neq 1$, if $\mathtt{discovery\_version}$ is unrecognized
-> ($\neq \mathtt{0x01}$), if $\mathtt{0xE3}$ appears in a `zu` address, in a
-> Revision 0 address or UVK, or in a UFVK, or if Typecode $\mathtt{0x05}$ is
-> absent.
+> (not assigned for `0xE3`), if $\mathtt{0xE3}$ appears in a `zu` address, in
+> a Revision 0 address or UVK, or in a UFVK, if Typecode $\mathtt{0x05}$ is not
+> the sole non-Metadata Item, or if the Consumer recognizes both
+> $\mathtt{discovery\_version}$ and Typecode $\mathtt{0x05}$'s $\mathtt{scheme}$
+> and they are not declared compatible.
 >
-> When paying a valid `tu` Unified Address containing Typecode $\mathtt{0x05}$
-> ($\mathtt{scheme} = \mathtt{0x00}$) and Typecode $\mathtt{0xE3}$
-> ($\mathtt{discovery\_version} = \mathtt{0x01}$), conforming Senders MUST
-> emit `tag_0` (first contact or stateless fallback) and SHOULD emit `tag_c`
-> (stateful follow-ups) per [^hybrid-mlkem1024]. When paying a valid `zu`
-> Unified Address containing Typecode $\mathtt{0x05}$ ($\mathtt{scheme} = \mathtt{0x00}$)
-> without $\mathtt{0xE3}$, conforming Senders MUST fill the 32-byte tag slot
-> with fresh uniform CSPRNG bytes per [^hybrid-mlkem1024].
+> Mode selection for Senders is keyed strictly on the presence or absence of
+> Typecode $\mathtt{0xE3}$—Senders MUST NOT gate discovery-tag emission on the
+> `tu` HRP alone (for example, if a future `tu`-only Metadata Item accompanies
+> `0x05` without `0xE3`):
+>
+> * When paying a valid `tu` Unified Address containing Typecode
+>   $\mathtt{0x05}$ ($\mathtt{scheme} = \mathtt{0x00}$) and Typecode
+>   $\mathtt{0xE3}$ ($\mathtt{discovery\_version} = \mathtt{0x01}$), conforming
+>   Senders apply the PIR discovery-tag mode of [^hybrid-mlkem1024] (emitting
+>   `tag_c` when bilateral channel state exists, or `tag_0` on first contact or
+>   stateless fallback).
+> * When paying any valid Revision 2 Unified Address (`zu` or `tu`) containing
+>   Typecode $\mathtt{0x05}$ ($\mathtt{scheme} = \mathtt{0x00}$) without
+>   Typecode $\mathtt{0xE3}$, conforming Senders apply the unlinkable
+>   non-discovery mode of [^hybrid-mlkem1024] (filling the 32-byte tag slot
+>   with fresh uniform CSPRNG bytes).
+>
+> On a Revision 2 `uvi` UIVK, Metadata Item $\mathtt{0xE3}$ signals that the
+> viewing key opts into PIR discovery for derived `tu` addresses and watch-only
+> PIR scanning per [^hybrid-mlkem1024]. Full-scanning watch-only wallets scan
+> all Variant 1 outputs regardless of whether $\mathtt{0xE3}$ is present;
+> PIR-only watch-only wallets SHOULD warn users that deposits sent to `zu`
+> (random-tag) addresses are not discoverable by PIR tag lookup alone.
 
 ### Changes to "Requirements for both Unified Addresses and Unified Viewing Keys"
 
@@ -381,14 +455,16 @@ In the **Requirements for both Unified Addresses and Unified Viewing Keys**
 section of ZIP 316 [^zip-0316], add the following bullet after the requirement
 for Revision 2 `zu` addresses:
 
-> * Typecode $\mathtt{0x05}$ (`PQ Hybrid Ironwood`) MUST appear only as the
->   sole non-Metadata Item of a Revision 2 Unified Address (`zu` or `tu`) or a
->   Revision 2 Unified Incoming Viewing Key (`uvi`). Standard Revision 2
->   Metadata Items permitted for the address or viewing-key type (such as
->   `0xC0`, `0xE0`, `0xE1`, and—for `tu` / `uvi` only—`0xE3`) MAY accompany
->   Typecode $\mathtt{0x05}$. Consumers that recognize Typecode $\mathtt{0x05}$
->   MUST reject any Unified Address or UIVK that combines Typecode
->   $\mathtt{0x05}$ with another non-Metadata Item.
+> * In this revision, Producers MUST include Typecode $\mathtt{0x05}$ (`PQ
+>   Hybrid Ironwood`) only as the sole non-Metadata Item of a Revision 2
+>   Unified Address (`zu` or `tu`) or a Revision 2 Unified Incoming Viewing Key
+>   (`uvi`). Standard Revision 2 Metadata Items permitted for the address or
+>   viewing-key type (such as `0xC0`, `0xE0`, `0xE1`, and—for `tu` / `uvi`
+>   only—`0xE3`) MAY accompany Typecode $\mathtt{0x05}$. Consumers that
+>   recognize Typecode $\mathtt{0x05}$ MUST reject any Unified Address or UIVK
+>   that combines Typecode $\mathtt{0x05}$ with any other non-Metadata Item
+>   (any Item with Typecode $t \neq \mathtt{0x05}$ outside $\mathtt{0xC0..=0xFC}$,
+>   including Experimental Typecodes $\mathtt{0xFFFA..=0xFFFF}$).
 
 ### Changes to "Typecode Registry"
 
@@ -447,11 +523,14 @@ Internal Keys*), add the following subsection:
 > Additions to this sub-registry are made via `2xxx`-series Update ZIPs applied
 > by the ZIP Editors when such a ZIP transitions to `Proposed` status.
 > Producers MUST use only `scheme` values assigned in this table. Any
-> `2xxx` Update ZIP assigning a new `scheme` under Typecode `0x05` specifies
-> its exact Pallas-hybrid Receiver length ($\ge 44$ B) and validation rules,
-> its UIVK length ($\ge 30$ B if defined) and validation rules, cryptographic
-> domain separation by `scheme`, and conformance with ZIP 316's `zu`
-> distinguishability invariant (without relying on `tu`-only Metadata).
+> `2xxx` Update ZIP assigning a new `scheme` under Typecode `0x05` MUST
+> specify its exact Pallas-hybrid Receiver length ($\ge 44$ B) and validation
+> rules, its UIVK length ($\ge 30$ B if defined) and validation rules, Pallas
+> diversifier separation and cryptographic domain separation committing to the
+> `scheme` byte, compatibility with Metadata Item $\mathtt{0xE3}$, and
+> conformance with ZIP 316's `zu` on-chain indistinguishability invariant
+> (including identical Variant 1 on-chain payload length and framing across
+> `zu`-eligible schemes, without relying on `tu`-only Metadata).
 
 ### Changes to "Deriving a UIVK from a UFVK"
 
@@ -471,18 +550,27 @@ In the **Deriving a Unified Address from a UIVK** section of ZIP 316
 [^zip-0316], add the following bullet to the per-Item derivation rules:
 
 > * For a Revision 2 UIVK whose sole non-Metadata Item is Typecode
->   $\mathtt{0x05}$ (`PQ Hybrid Ironwood`) at 88-bit ZIP 32 diversifier index
->   $j \in \{0, \dots, 2^{88} - 1\}$ (where subscript $0$ denotes external
->   scope):
+>   $\mathtt{0x05}$ (`PQ Hybrid Ironwood`) at 88-bit ZIP 32 [^zip-0032]
+>   diversifier index $j \in \{0, \dots, 2^{88} - 1\}$ (where subscript $0$
+>   denotes external scope):
 >
 >   * If $\mathtt{scheme}$ is unrecognized, or if the caller requests
 >     Revision 0 or a companion non-Metadata Receiver, derivation MUST fail
 >     (returning $\bot$).
->   * If the UIVK carries Metadata Item $\mathtt{0xE3}$ (or the caller
->     explicitly requests $\mathtt{0xE3}$), the derived Unified Address MUST
->     use the matching `tu` HRP (`uvi` $\to$ `tu`, `uvitest` $\to$ `tutest`,
->     `uviregtest` $\to$ `turegtest`) and include $\mathtt{0xE3}$; if the
->     caller requests `zu` alongside $\mathtt{0xE3}$, derivation MUST fail.
+>   * If the UIVK carries Metadata Item $\mathtt{0xE3}$, the caller requests
+>     $\mathtt{0xE3}$, or the caller attaches any other `tu`-only Metadata
+>     Item, the derived Unified Address MUST use the matching `tu` HRP
+>     (`uvi` $\to$ `tu`, `uvitest` $\to$ `tutest`, `uviregtest` $\to$
+>     `turegtest`); if the caller explicitly requests `zu` in any of these
+>     cases, derivation MUST fail (returning $\bot$). When $\mathtt{0xE3}$ is
+>     carried by the UIVK, the derived address MUST include $\mathtt{0xE3}$
+>     with the same $\mathtt{discovery\_version}$ (returning $\bot$ if the
+>     caller requests a conflicting version); when $\mathtt{0xE3}$ is requested
+>     on a UIVK without $\mathtt{0xE3}$, the derived address MUST include
+>     $\mathtt{0xE3}$ with the caller-specified recognized
+>     $\mathtt{discovery\_version}$ (returning $\bot$ if unrecognized or
+>     incompatible with $\mathtt{scheme}$). UVK-only Metadata Items (such as
+>     $\mathtt{0xC0}$) MUST NOT be copied into derived Unified Addresses.
 >   * Otherwise, the derived Unified Address MUST use the matching `zu` HRP
 >     (`uvi` $\to$ `zu`, `uvitest` $\to$ `zutest`, `uviregtest` $\to$
 >     `zuregtest`).
@@ -499,8 +587,11 @@ In the **Deriving a Unified Address from a UIVK** section of ZIP 316
 
 Upon transition to `Proposed` status, the ZIP Editors update `Last-Updated` in
 the preamble of `zips/zip-0316.rst`, append a dated entry to `Changelog`
-summarizing Typecodes `0x05` and `0xE3`, and add reference entries for this
-ZIP, `[^fips-203]`, and `[^hybrid-mlkem1024]` to `References`.
+summarizing Typecodes `0x05` and `0xE3`, add reference entries for this ZIP,
+`[^fips-203]`, and `[^hybrid-mlkem1024]` to `References`, and map the protocol
+references above (`[^protocol-orchard-addr]`, `[^protocol-orchard-ivk]`,
+`[^protocol-orchard-keys]`, `[^zip-0032]`) to ZIP 316's existing rST reference
+anchors.
 
 
 # Rationale
@@ -556,27 +647,38 @@ bytes of HRP padding (`1,632` unjumbled bytes), well within ZIP 316's
 `F4Jumble` bounds ($48 \le 1{,}632 \le 4{,}194{,}368$). Adding Metadata `0xE3`
 adds 3 bytes (`E3 01 01`, `1,635` unjumbled bytes). The resulting Bech32m
 strings are `2,621` chars (`zu1...`, Mainnet), `2,625` (`zutest1...`), and
-`2,628` (`zuregtest1...`), and `2,626` chars for `tu1...` with `0xE3`; a
-97-byte UIVK encodes to `194`–`201` chars (`115` unjumbled bytes; enforcing
-`length >= 30` guarantees even unrecognized sole-item UIVK schemes satisfy
-$1 + 1 + 30 + 16 = 48$).
+`2,628` (`zuregtest1...`), and `2,625` chars for `tu1...` with `0xE3` (`2,629`
+for `tutest1...`, `2,632` for `turegtest1...`); a 97-byte UIVK encodes to
+`194`–`201` chars (`115` unjumbled bytes; enforcing `length >= 30` guarantees
+even unrecognized sole-item UIVK schemes satisfy $1 + 1 + 30 + 16 = 48$).
 
-Because `2,621` lowercase characters exceed ISO/IEC 18004 QR Version 40 at
-ECC-M/Q/H (and Bech32m loses guaranteed multi-error detection past 1,023
-characters), wallets and exchanges should use uppercase alphanumeric QR
-encoding (`ZU1...` / `TU1...`) or multi-part animated QR transport, allocate
-at least 4 KB for address storage columns, and verify multi-byte `compactSize`
-parsing.
+Because `2,621`–`2,625` lowercase characters exceed ISO/IEC 18004 QR Version 40
+at ECC-M/Q/H—and ZIP 321 payment URIs carrying a `tu1...` address plus a
+512-byte memo (~`3,338` bytes) exceed QR Version 40 Byte mode even at ECC-L
+(`2,953` bytes), while Bech32m loses guaranteed multi-error detection past
+1,023 characters—wallets and exchanges should use multi-part animated QR
+transport, NFC, deep links, or clipboard transfer (with uppercase alphanumeric
+`ZU1...` / `TU1...` as a fallback only for bare addresses), allocate at least
+4 KB for address storage columns, and verify multi-byte `compactSize` parsing.
+Watch-only scanners importing a `0x05` UIVK without `0xC0` (or with a birthday
+height predating Ironwood activation) should clamp scanning to at least
+Ironwood activation height, and note that deposit-only `0x05` UIVKs cannot
+report spends, change, or outgoing history.
 
 
 # Deployment
 
 This Update ZIP specifies wallet address and viewing-key encoding rules and
-requires no consensus network upgrade. Wallets (`zcash_address`, `zcash_keys`,
-`zcash_client_backend`, mobile SDKs, and hardware signers) adopt Typecodes
-`0x05` and `0xE3` alongside Hybrid ML-KEM-1024 Note Encryption for Ironwood
-[^hybrid-mlkem1024] following activation of Opaque Output Payloads for
-Ironwood [^opaque-payloads].
+requires no consensus network upgrade. Affected ecosystem components and
+adoption targets include `zcash_address`, `zcash_keys`, `zcash_client_backend`,
+`zcash-light-client-ffi`, `ZcashLightClientKit`, `zcash-android-wallet-sdk`,
+exchanges, and hardware signers, adopting Typecodes `0x05` and `0xE3`
+alongside Hybrid ML-KEM-1024 Note Encryption for Ironwood [^hybrid-mlkem1024]
+following activation of Opaque Output Payloads for Ironwood [^opaque-payloads].
+Wallets should gate default Mainnet Typecode `0x05` address generation behind
+activation of [^opaque-payloads] so users do not issue unpayable addresses.
+Transparent-source exchanges should note that a `tu1...` address containing
+`0x05` and `0xE3` is shielded-only and carries no transparent fallback receiver.
 
 While this ZIP remains in `Draft` status, experimental Mainnet prototypes
 should use ZIP 316's experimental Typecode range (`0xFFFA..=0xFFFF`) rather
@@ -608,13 +710,16 @@ should be restricted to Testnet, Regtest, and devnets until `Proposed`.
   account viewing-key specification on whether `raw_fvk` will occupy Typecode
   `0x05` in UFVKs or a dedicated Ironwood UFVK Typecode.
 * **ZIP 0 `Proposed` transition gates.** Before transitioning from `Draft` to
-  `Proposed`: (1) assign `zcash/zips` ZIP numbers to `[^hybrid-mlkem1024]` and
-  `[^opaque-payloads]`, (2) complete independent security review of both this
-  ZIP and `[^hybrid-mlkem1024]` (including classical/QROM proofs), (3) add
-  reproducible positive and negative UA/UIVK/metadata/derivation vectors in
-  `zcash-test-vectors`, and (4) assign a `2xxx` ZIP number and verify exact
-  `zips/zip-0316.rst` footnote numbering (`[6]`/`[7]`) and `Changelog` edits
-  against `main`.
+  `Proposed`: (1) merge [^hybrid-mlkem1024] and [^opaque-payloads] into
+  `zcash/zips`, assign ZIP numbers, and advance both to at least `Proposed` so
+  Active ZIP 316 carries no normative references to Draft or external-fork
+  specs, (2) complete and cite an independent security review of both this ZIP
+  and [^hybrid-mlkem1024] (including classical/QROM proofs, Zcash 125-bit
+  margins, and Kemeleon indistinguishability/constant-time bounds), (3) add
+  reproducible positive and negative UA/UIVK/`0xE3`/derivation/boundary test
+  vectors in `zcash-test-vectors`, and (4) assign a `2xxx` ZIP number and
+  verify exact `zips/zip-0316.rst` footnote numbering (`[6]`/`[7]`) and
+  `Changelog` edits against `main`.
 
 
 # References
@@ -630,6 +735,8 @@ should be restricted to Testnet, Regtest, and devnets until `Proposed`.
 [^protocol-orchard-keys]: [Zcash Protocol Specification. Section 4.2.3: Orchard Key Components](protocol/protocol.pdf#orchardkeycomponents)
 
 [^fips-203]: [NIST FIPS 203: Module-Lattice-Based Key-Encapsulation Mechanism Standard. August 2024.](https://doi.org/10.6028/NIST.FIPS.203)
+
+[^zip-0032]: [ZIP 32: Shielded Hierarchical Deterministic Wallets](zip-0032.rst)
 
 [^zip-0273]: [ZIP 273: Post-Quantum Transparent Outputs](zip-0273.md)
 
