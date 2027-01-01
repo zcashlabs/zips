@@ -10,9 +10,9 @@
 
 # Terminology
 
-The key words "MUST", "MUST NOT", "SHOULD", and "MAY" in this document are to
-be interpreted as described in BCP 14 [^BCP14] when, and only when, they appear
-in all capitals.
+The key words "MUST", "MUST NOT", "SHOULD", "SHOULD NOT", and "MAY" in this
+document are to be interpreted as described in BCP 14 [^BCP14] when, and only
+when, they appear in all capitals.
 
 This ZIP uses the terminology of the Zcash Protocol Specification
 [^protocol-networks], ZIP 248 [^zip-0248], ZIP 229 [^zip-0229], ZIP 32
@@ -175,9 +175,11 @@ Remaining privacy boundaries:
   anyone who can solve discrete logarithms on Pallas (hybrid notes stay
   confidential because `kem_ivk_root_scope` derives from `raw_fvk`). Sweeping
   a refused dust note by co-spending it with a spendable private note would
-  correlate private funds with an attacker-originated note; safe sweeps must
-  therefore self-fund fees without co-spending spendable notes and remain
-  subject to timing and amount correlation.
+  correlate private funds with an attacker-originated note, and sweeping a
+  refused note to a `tu` address carrying `0xE3` would emit static `tag_0`,
+  linking the sweep directly back to the published address; safe sweeps must
+  therefore self-fund fees without co-spending spendable notes, avoid `tag_0`
+  destinations, and remain subject to timing and amount correlation.
 
 
 # Requirements
@@ -205,7 +207,8 @@ Remaining privacy boundaries:
 * Retroactive confidentiality for existing ECDH-only addresses or previously
   mined notes. Recipients must rotate to hybrid receivers.
 * Stateless account-level refusal of ECDH-only payments without tracking hybrid
-  diversifier indices or an account-level hybrid-only policy (see [Key hierarchy]).
+  diversifier indices or an account-level hybrid-only policy (see
+  [Unbound receivers and policy-based ECDH refusal]).
 * Unilateral ZIP 316 typecode assignment (see [Open Issues]), light-client RPCs
   [^lwp-opaque-payloads], PIR server protocols [^pki-pir] [^payment-discovery],
   PCZTs, and discovery by legacy wallets.
@@ -433,9 +436,9 @@ any failure:
 
 Wallets issue external hybrid receivers to payers (standard `zu` without `0xE3`
 by default, or `tu` with `0xE3` version `0x01` when explicitly opting into PIR
-payment discovery) and pay self-change to internal index `j = 0` (`change_tag_k`
-applies exclusively to internal index `j = 0`; full-scanning wallets check
-internal index `j = 0` and any additionally issued internal indices).
+payment discovery), MUST record every external diversifier index `j` issued as
+Typecode `0x05` as hybrid-only, and MUST pay hybrid self-change strictly to
+internal index `j = 0` (where `change_tag_k` or 32 random tag bytes apply).
 
 ## Discovery tags
 
@@ -741,10 +744,18 @@ Scanning-only and seed-restoring wallets MUST scan ahead at least
 on any received output at index `j` (hybrid or legacy ECDH) so migrated
 accounts with prior legacy diversifiers do not miss later hybrid receivers.
 Full-viewing-key wallets (not external UIVKs) MUST also scan internal index
-`j = 0` (and any additionally issued internal indices) during full scanning,
-and when using PIR discovery or restore MUST watch `change_tag_k` over
-`CHANNEL_GAP_WINDOW = 20` counters past the highest seen counter (plus up to
-`20` skipped counters).
+`j = 0` during full scanning, and when using PIR discovery or restore MUST
+watch `change_tag_k` over `CHANNEL_GAP_WINDOW = 20` counters past the highest
+seen counter (plus up to `20` skipped counters).
+
+When restoring from seed (or importing a watch-only `uvi` UIVK) without local
+address-issuance records, wallets MUST treat any external diversifier index `j`
+at which a hybrid note has been observed (and all external indices if an
+account-level hybrid-only policy is enabled) as hybrid-only, and MUST treat
+internal index `j = 0` as hybrid-only for outputs mined after the first
+observed hybrid self-change output (or after a configured hybrid-adoption
+birthday height), while preserving spendability of earlier pre-hybrid ECDH-only
+outputs.
 
 ### JoinSplit output trial decryption
 
@@ -779,9 +790,11 @@ outputs; absent for Variant 0), and coinbase status:
        trial decryption with `ivk` and retain any match.
 4. If ordinary matched, return an unauthenticated candidate (compact). On full
    outputs, credit if the output targets a legacy non-hybrid-only diversifier
-   (or a historical Variant 0 non-coinbase output prior to hybrid-only
-   designation under wallet policy); otherwise mark refused (including Variant
-   0 coinbase outputs sent to a hybrid-only diversifier).
+   (including Variant 0 coinbase outputs paid to a legacy non-hybrid-only
+   diversifier) or a pre-hybrid Variant 0 or Variant 1 ECDH-only output mined
+   prior to that diversifier's hybrid-only designation (including pre-hybrid
+   internal `j = 0` self-change); otherwise mark refused (including Variant 0
+   coinbase outputs sent to a hybrid-only diversifier).
 5. Otherwise no match.
 
 Implementations SHOULD reuse `Kemeleon.DecodeCtxtR(payload[0..1658])` and
@@ -805,11 +818,15 @@ Recipient rules:
 
 * MUST NOT credit refused notes on hybrid-only diversifiers (including Variant
   0 coinbase outputs targeting a hybrid-only diversifier).
-* SHOULD display refused notes distinctly, suppress or clearly mark untrusted
-  memos on refused notes against phishing, and allow sweeping only under safe
-  isolation rules: sweeps MUST target a hybrid receiver, MUST NOT co-spend
-  refused notes with spendable notes (forbidding dust sweeps that cannot
-  self-fund Variant 1 fees), and SHOULD randomize sweep timing.
+* SHOULD display refused notes distinctly and suppress or clearly mark untrusted
+  memos on refused notes against phishing.
+* MAY allow sweeping refused notes only under safe isolation rules: sweeps
+  MUST target either the wallet's internal hybrid receiver (`j = 0`, using 32
+  uniform random tag bytes or `change_tag_k`) or a fresh, unshared non-`0xE3`
+  `zu` receiver, MUST NOT target a `tu` address with Metadata Item `0xE3` or
+  emit `tag_0`, MUST NOT co-spend refused notes with spendable notes
+  (forbidding dust sweeps that cannot self-fund Variant 1 fees), SHOULD NOT
+  co-spend multiple refused notes together, and SHOULD randomize sweep timing.
 * MUST use constant-time `ML-KEM.Decaps`, and SHOULD keep external behavior
   (requests, timing, sender responses) independent of decryption success beyond
   what scanning reveals today.
