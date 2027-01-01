@@ -290,12 +290,13 @@ incoming viewing keys, and outgoing viewing keys derive from `raw_fvk` as for
 any Orchard full viewing key (§ 4.2.3 [^protocol-orchard-keys], ZIP 32
 [^zip-0032]).
 
-Derivation of `raw_fvk` from the wallet seed is specified by NU9
-(`SpendingKeys::payment_viewing_key` in `zakura-client-backend`, with two
-reference test vectors in [^hybrid-delivery]). Because `raw_fvk` commits to the
-account's Bonsai key, viewing keys exported before NU9 do not supply it and
-MUST NOT be used for hybrid key derivation, address generation, or outgoing
-recovery.
+Derivation of `raw_fvk` from the wallet seed is defined by the Ironwood account
+specification [^ironwood-joinsplit] and ZIP 32 [^zip-0032]. Because `raw_fvk`
+must commit to the account's Bonsai key [^zip-0274], wallets MUST only derive
+hybrid keys, addresses, and outgoing recovery keys from a `raw_fvk` derived
+directly from an Ironwood Bonsai-committed seed or imported from an explicitly
+typed Ironwood UFVK container, and MUST reject classical Orchard (`0x03`)
+UFVK or UIVK exports regardless of export date.
 
 ### Scope-separated KEM incoming root
 
@@ -362,9 +363,10 @@ external channels.
 $$\underline{\mathsf{change\_tag\_key}} = \mathsf{BLAKE2b\text{-}256}(\text{"ZcashIwChgTagKy\_"},\; \underline{\mathsf{kem\_ivk\_root}}_{1})$$
 
 Outgoing encryption and sender recovery use the scoped `ovk` (external) and
-`ovk_internal` (change) derived from `raw_fvk` via `DeriveDkAndOvk^Orchard`
-[^protocol-orchard-keys] [^zip-0032]. Wallets SHOULD clear secret keys and
-intermediates from memory when no longer needed.
+`ovk_internal` (change) derived from `raw_fvk` per Orchard key derivation
+(§ 4.2.3 [^protocol-orchard-keys], `PRF^expand` with domain byte `0x82`) and
+Orchard internal key derivation (ZIP 32 [^zip-0032]). Wallets SHOULD clear
+secret keys and intermediates from memory when no longer needed.
 
 ## Receivers
 
@@ -665,10 +667,13 @@ and `rho` as for any Ironwood note [^ironwood-joinsplit]) under `K` using
 IETF ChaCha20-Poly1305 with `nonce = [0x00]x12` and empty associated data.
 With `ovk_use`, `outCiphertext` encrypts `pk_d || K` (64 bytes) under `ock'`
 with the same ChaCha20-Poly1305 parameters (`nonce = [0x00]x12`, empty
-associated data). Otherwise it is 80 random bytes. Each derived `K` and `ock'`
-MUST encrypt at most one plaintext under the fixed all-zero 12-byte nonce.
-Every other output uses ordinary Ironwood note encryption, with `ovk` /
-`ovk_internal` for payments and random `outCiphertext` for non-payments.
+associated data). When `ovk_use` is absent, `outCiphertext` MUST be 80 fresh
+uniform random bytes from a CSPRNG; senders MUST NOT substitute `[0x00]x32` or
+any publicly known `ovk_use`, as doing so makes `ock'` publicly computable and
+exposes `K`. Each derived `K` and `ock'` MUST encrypt at most one plaintext
+under the fixed all-zero 12-byte nonce. Every other output uses ordinary
+Ironwood note encryption, with `ovk` / `ovk_internal` for payments and random
+`outCiphertext` for non-payments.
 
 ## Sending
 
@@ -713,9 +718,10 @@ Sender rules:
   `ss` ([Outgoing cipher key and the fixed nonce]).
 * MUST pay Variant 1 self-change as a hybrid note to its internal hybrid
   receiver.
-* SHOULD set external `ovk` on payments and `ovk_internal` on change
-  (transparent- or other-pool-funded sends may omit `ovk` or choose an
-  account).
+* SHOULD set external `ovk` on payments and `ovk_internal` on change; when
+  `ovk` is omitted (such as on transparent- or other-pool-funded sends),
+  senders MUST fill `outCiphertext` with 80 fresh CSPRNG bytes and MUST NOT
+  substitute `[0x00]x32` or any publicly known `ovk_use`.
 
 Coinbase transactions MUST NOT use hybrid encryption (ZIP 213 [^zip-0213]
 requires zero-`ovk` recovery, and Variant 1 `(4, 1)` JoinSplits are forbidden in
