@@ -488,10 +488,12 @@ $$\underline{\mathsf{channel\_secret}} = \mathsf{BLAKE2b\text{-}256}(\text{"Zaku
 
 For each follow-up payment along that channel, a stateful sender with local or
 `ovk`-recovered channel state SHOULD assign a strictly increasing 64-bit
-counter $c \ge 1$ (encoded as 8-byte little-endian $c_{\text{u64 LE}}$),
-compute the new output's extracted note commitment $\underline{\mathsf{cmx}}$
-first, and derive `tag_c` as a 16-byte predictable lookup prefix concatenated
-with a 16-byte commitment-bound suffix:
+counter $c \ge 1$ (encoded as 8-byte little-endian $c_{\text{u64 LE}}$,
+incrementing sequentially in JoinSplit-then-output order when one transaction
+contains multiple `tag_c` outputs to the same address), compute the final
+JoinSplit layout and the new output's extracted note commitment
+$\underline{\mathsf{cmx}}$ first, and derive `tag_c` as a 16-byte predictable
+lookup prefix concatenated with a 16-byte commitment-bound suffix:
 
 $$\begin{aligned}
 \mathsf{lookup}_c &= \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \text{"zcash/ironwood/discovery/v1/channel\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{channel\_secret}} \mathbin{\|} c_{\text{u64 LE}})[0..16] \\
@@ -499,32 +501,53 @@ $$\begin{aligned}
 \mathsf{tag}_c &= \mathsf{lookup}_c \mathbin{\|} \mathsf{bind}_c
 \end{aligned}$$
 
-The sender writes `tag_c` into `payload[1658..1690]` before computing
+The sender MUST write `tag_c` into `payload[1658..1690]` before computing
 `entry_hash` and the new output's note key `K`. Counter and channel rules:
 
-* **Counter monotonicity and rollback.** Senders emitting `tag_c` MUST NOT
-  reuse a counter $c$ across two transactions that could both be mined, MUST
-  persist reserved counters (or pending transaction IDs and expiry heights)
-  before broadcast so restarts and unmined transactions do not collide, MUST
-  stay within `CHANNEL_GAP_WINDOW = 20` of the highest mined counter (counters
-  `1..=20` before the first mined follow-up), and MUST discard channel state
-  from reorged-out blocks on chain rollback before building new payments. A
-  stateless sender lacking local or `ovk`-recovered channel state (for example,
-  a transparent-funded send omitting `ovk`) MUST fall back to `tag_0`.
-* **Multiple channels per address.** An address can hold multiple concurrent
-  channels (one per decrypted `tag_0` payment). When restoring channel state
-  via `ovk`, a sender selects its most recent mined `tag_0` payment to that
-  address as the active channel anchor.
+* **Anchor confirmation.** Senders MUST NOT emit `tag_c` on a channel until
+  the anchor `tag_0` transaction is mined, and SHOULD wait for reorg safety
+  before emitting `tag_c` unless the follow-up transaction chains on a spent
+  change output of that anchor transaction.
+* **Counter monotonicity, gap-window ceiling, and rollback.** Senders emitting
+  `tag_c` MUST NOT reuse a counter $c$ across two transactions that could both
+  be mined, and MUST persist reserved counters (together with pending
+  transaction IDs and expiry heights) before broadcast so restarts and unmined
+  transactions do not collide. Senders MUST keep allocated counters within
+  `highest_mined_c + CHANNEL_GAP_WINDOW` (counters `1..=20` before the first
+  mined follow-up); when `CHANNEL_GAP_WINDOW = 20` is exhausted, a stateful
+  sender MUST either defer broadcast until pending transactions confirm or
+  expire, or fall back to `tag_0`. On chain rollback, senders MUST demote
+  rolled-back `tag_c` transactions that remain mineable to pending (retaining
+  their reserved counters until their expiry height passes or a conflicting
+  spend is confirmed, rather than discarding and reusing them) and MUST treat
+  any channel whose anchor `tag_0` transaction is no longer mined as inactive
+  (falling back to `tag_0` until the anchor is re-mined). A stateless sender
+  lacking local or `ovk`-recovered channel state (for example, a
+  transparent-funded send omitting `ovk`) MUST fall back to `tag_0`.
+* **Multiple channels per address and `ovk` restoration.** An address can hold
+  multiple concurrent channels (one per decrypted `tag_0` payment). Restoring
+  channel state via `ovk` requires the full `1,690`-byte `payload`s (or
+  retained `payload[1658..1690]` tags together with the recipient `ek`) so the
+  sender can distinguish `tag_0` anchors from `tag_c` follow-ups and locate
+  the highest mined counter; if only 32-byte `entry_hash` digests are
+  available, the sender MUST fall back to `tag_0`. When full payloads (or
+  retained tags and `ek`) are available, the sender MUST select its most recent
+  mined `tag_0` payment to that address—tie-breaking by
+  `(block_height, tx_index_in_block, joinsplit_then_output_index)`—as the
+  active channel anchor, derive `channel_secret` from its `K_0`, scan
+  subsequent mined outputs using `CHANNEL_GAP_WINDOW = 20` (plus up to `20`
+  skipped counters) to recover the highest mined $c$, and resume at $c + 1$.
 * **Recipient lookahead and `tag_0`-flooding bounds.** Recipients watching an
-  open channel precompute `lookup_c` for the next `CHANNEL_GAP_WINDOW = 20`
-  counters past the highest seen counter (`1..=20` initially) plus up to `20`
-  skipped counters (evicting the oldest skipped counter if more than `20` are
-  outstanding), and verify all 32 bytes of `tag_c` against `cmx` in constant
-  time before decapsulating. To bound `tag_0`-flooding denial-of-service from
-  unauthenticated dust outputs sent to a published `0xE3`-enabled address,
-  recipients SHOULD enforce a bounded, evictable channel-watch capacity (for
-  example, requiring a minimum value threshold or LRU eviction of inactive
-  channels) and rely on full scanning to recover payments on evicted channels.
+  open channel MUST precompute `lookup_c` for the next
+  `CHANNEL_GAP_WINDOW = 20` counters past the highest seen counter (`1..=20`
+  initially) plus up to `20` skipped counters (evicting the lowest-numbered
+  skipped counter if more than `20` are outstanding), and MUST verify all 32
+  bytes of `tag_c` against `cmx` in constant time before decapsulating. To
+  bound `tag_0`-flooding denial-of-service from unauthenticated dust outputs
+  sent to a published `0xE3`-enabled address, recipients SHOULD enforce a
+  bounded, evictable channel-watch capacity (for example, requiring a minimum
+  value threshold or LRU eviction of inactive channels) and rely on full
+  scanning to recover payments on evicted channels.
 
 ### Self-change tag (`change_tag_k`)
 
@@ -810,7 +833,11 @@ JoinSplit input nullifier `rho` (32-byte wire encoding), and either the full
 2. Otherwise, or if step 1 fails, attempt ordinary recovery with `ovk` / `ovk_internal`.
 
 Recovery reads `K` directly without KEM secrets and MUST NOT be presented as
-proof that the recipient can decrypt the note.
+proof that the recipient can decrypt the note. Note that `entry_hash`-only
+recovery suffices to recover outgoing note plaintexts and `K`, whereas
+restoring `tag_c` bilateral channel state additionally requires `payload`
+(or retained `payload[1658..1690]` tags) and recipient `ek` per
+[Bilateral follow-up channel tag (`tag_c`)].
 
 
 # Rationale
