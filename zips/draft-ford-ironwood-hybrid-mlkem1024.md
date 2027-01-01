@@ -385,8 +385,9 @@ any failure:
 
 Wallets issue external hybrid receivers to payers (using scheme `0x00` by
 default, or scheme `0x01` when explicitly opting into PIR payment discovery)
-and pay change to internal index `j = 0` by default (scanning checks `0` and
-any issued internal indices within `RECOVERY_GAP_WINDOW`).
+and pay self-change to internal index `j = 0` (`change_tag_k` applies
+exclusively to internal index `j = 0`; full-scanning wallets check internal
+index `j = 0` and any additionally issued internal indices).
 
 ## Discovery tags
 
@@ -417,6 +418,11 @@ $$\begin{aligned}
 \underline{\mathsf{D}} &= \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \text{"zcash/ironwood/registry/v1/ek\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{ek}}) \\
 \mathsf{tag}_0 &= \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \text{"zcash/ironwood/discovery/v1/first-contact\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{d}} \mathbin{\|} \underline{\mathsf{pk\_d}} \mathbin{\|} \underline{\mathsf{D}})
 \end{aligned}$$
+
+The 16-byte PIR lookup prefix for a first-contact tag is `tag_0[0..16]`.
+Unlike `tag_c` and `change_tag_k`, `tag_0` does not depend on `cmx`;
+recipients verify a candidate first-contact tag by constant-time 32-byte
+equality `payload[1658..1690] == tag_0`.
 
 ### Bilateral follow-up channel tag (`tag_c`)
 
@@ -471,9 +477,11 @@ The sender writes `tag_c` into `payload[1658..1690]` before computing
 
 ### Self-change tag (`change_tag_k`)
 
-For internal self-change outputs, PIR-enabled wallets MUST assign a strictly
-increasing 64-bit counter $k \ge 0$ (encoded as 8-byte little-endian
-$k_{\text{u64 LE}}$) and set `tag = change_tag_k`:
+For internal self-change outputs (always targeting internal index `j = 0`),
+PIR-enabled wallets MUST assign a strictly increasing 64-bit counter $k \ge 0$
+(encoded as 8-byte little-endian $k_{\text{u64 LE}}$, incrementing sequentially
+across sharded change outputs in JoinSplit-then-output order) and set
+`tag = change_tag_k`:
 
 $$\begin{aligned}
 \mathsf{change\_lookup}_k &= \mathsf{BLAKE2b\text{-}256}(\text{"ZakuraIwDiscTag1"},\; \text{"zcash/ironwood/discovery/v1/change\textbackslash0"} \mathbin{\|} \underline{\mathsf{genesis\_hash}} \mathbin{\|} \underline{\mathsf{change\_tag\_key}} \mathbin{\|} k_{\text{u64 LE}})[0..16] \\
@@ -481,10 +489,12 @@ $$\begin{aligned}
 \mathsf{change\_tag}_k &= \mathsf{change\_lookup}_k \mathbin{\|} \mathsf{change\_bind}_k
 \end{aligned}$$
 
-On seed restore, PIR wallets scan `change_lookup_k` with
-`RECOVERY_GAP_WINDOW = 10` and verify full `change_tag_k` against `cmx`.
-Non-PIR wallets MAY emit `change_tag_k` (to support future PIR restoration) or
-fill `payload[1658..1690]` with 32 fresh uniform random bytes.
+On seed restore or PIR discovery, wallets holding `change_tag_key` watch
+`change_lookup_k` over `CHANNEL_GAP_WINDOW = 20` counters past the highest
+seen counter (`0..=19` initially) plus up to `20` skipped counters, verify
+full `change_tag_k` against `cmx` in constant time, and decrypt with
+`dk_{1,0}`. Non-PIR wallets MAY emit `change_tag_k` (to support future PIR
+restoration) or fill `payload[1658..1690]` with 32 fresh uniform random bytes.
 
 ## Kemeleon § 5.1 ciphertext encoding and retry loop
 
@@ -595,24 +605,35 @@ JoinSplit cost: `8` additional LA for a `2×2` payment or `10×2` key switch,
 
 ### Watched key set and recovery gap window
 
-Payment Discovery PIR wallets [^payment-discovery] watch 16-byte lookup prefixes,
-verify full 32-byte tags against `cmx`, and run `Kemeleon.DecodeCtxtR` / `ML-KEM.Decaps` only on verified
-entries using the matched `dk_{scope,j}`. Scanning-only and seed-restoring
-wallets MUST scan ahead at least `RECOVERY_GAP_WINDOW = 10` consecutive unused
-external diversifier indices (ZIP 333 $W_{\text{external}} = 10$ [^zip-0333])
-and `10` consecutive unused internal `change_tag_k` counters, advancing the
-external window on any received output at index `j` (hybrid or legacy ECDH) so
-migrated accounts with prior legacy diversifiers do not miss later hybrid
-receivers.
+Payment Discovery PIR wallets [^payment-discovery] watch 16-byte lookup prefixes
+(`tag_0[0..16]`, `lookup_c`, and—when holding `change_tag_key`—`change_lookup_k`),
+verify full 32-byte tags in constant time (exact equality for `tag_0`, and
+`cmx`-bound verification for `tag_c` and `change_tag_k`), and run
+`Kemeleon.DecodeCtxtR` / `ML-KEM.Decaps` only on verified entries using the
+matched `dk_{0,j}` (for `tag_0`/`tag_c`) or `dk_{1,0}` (for `change_tag_k`).
+Scanning-only and seed-restoring wallets MUST scan ahead at least
+`RECOVERY_GAP_WINDOW = 10` consecutive unused external diversifier indices
+(ZIP 333 $W_{\text{external}} = 10$ [^zip-0333]), advancing the external window
+on any received output at index `j` (hybrid or legacy ECDH) so migrated
+accounts with prior legacy diversifiers do not miss later hybrid receivers.
+Full-viewing-key wallets (not external UIVKs) MUST also scan internal index
+`j = 0` (and any additionally issued internal indices) during full scanning,
+and when using PIR discovery or restore MUST watch `change_tag_k` over
+`CHANNEL_GAP_WINDOW = 20` counters past the highest seen counter (plus up to
+`20` skipped counters).
 
 ### JoinSplit output trial decryption
 
 Given an Ironwood output (full JoinSplit output with its paired JoinSplit input
 nullifier as `rho`, restarting at `0` per JoinSplit, or compact 52-byte prefix),
-bundle variant, optional `1,690`-byte `payload`, and coinbase status:
+bundle variant, `1,690`-byte `payload` (mandatory for Variant 1 `(4, 1)`
+outputs; absent for Variant 0), and coinbase status:
 
-1. If Variant 1 `(4, 1)` with `1,690`-byte `payload`,
-   decode `c = Kemeleon.DecodeCtxtR(payload[0..1658])` once for the output.
+1. If Variant 1 `(4, 1)`, verify that the `1,690`-byte `payload` is present
+   (if a light-client RPC or server omits `payload` for a Variant 1 output,
+   wallets MUST fail or retry fetching the payload and MUST NOT silently fall
+   back to ECDH-only decryption), then decode
+   `c = Kemeleon.DecodeCtxtR(payload[0..1658])` once for the output.
 2. For external then internal scope (skipping internal scope for an external UIVK):
     1. If `c` exists, for each watched `dk_{scope,j}` in that scope (or the
        tag-matched `dk_{scope,j}`): compute `ss = ML-KEM.Decaps(dk_{scope,j}, c)`
@@ -631,10 +652,15 @@ bundle variant, optional `1,690`-byte `payload`, and coinbase status:
 4. Otherwise no match.
 
 Implementations SHOULD reuse `Kemeleon.DecodeCtxtR(payload[0..1658])` and
-`entry_hash` across candidate keys, and MAY pre-filter by matching
-`payload[1658..1674]` against watched 16-byte lookups and verifying full `payload[1658..1690]` against `cmx` before `ML-KEM.Decaps` (and MAY
-optionally trial-decapsulate without tag filtering when restoring against
-non-conforming senders).
+`entry_hash` across candidate keys. Strictly for `scheme 0x01` receivers and
+`change_tag_k`-tagged self-change, implementations MAY pre-filter by matching
+`payload[1658..1674]` against watched 16-byte lookups and verifying full
+`payload[1658..1690]` in constant time (exact equality for `tag_0`, or
+`cmx`-bound verification for `tag_c` and `change_tag_k`) before
+`ML-KEM.Decaps` (and MAY optionally trial-decapsulate without tag filtering
+when restoring against non-conforming senders). Implementations MUST NOT apply
+tag pre-filtering to `scheme 0x00` receivers or random-tag self-change outputs,
+whose tag slots contain uniform random bytes.
 
 Per ZIP 307 [^zip-0307], compact 52-byte scanning omits Poly1305 and yields
 candidates only. Wallets MUST NOT credit balance or grant coinbase exemption
