@@ -33,9 +33,11 @@ Kemeleon rejection-sampling ciphertext encoding
 
 Discovery tag
 : A 32-byte value in `payload[1658..1690]` of every hybrid payment: 32 uniform
-  random bytes for standard hybrid addresses (scheme `0x00`), or a structured
-  tag (`tag_0`, `tag_c`, or `change_tag_k`) for addresses opting into a future
-  payment discovery PIR service [^payment-discovery].
+  random bytes for standard hybrid addresses (without Metadata Item `0xE3`),
+  or a structured tag (`tag_0`, `tag_c`, or `change_tag_k`) for addresses
+  opting into a future payment discovery PIR service via `tu`-only
+  `MUST-understand` Metadata Item `0xE3` [^zip-316-pq-hybrid]
+  [^payment-discovery].
 
 Refused note
 : An ECDH-only note found on a diversifier index designated as hybrid-only
@@ -69,9 +71,10 @@ incoming-only viewing. Senders can recover outgoing notes using an outgoing
 viewing key together with either the full payload or its 32-byte commitment
 digest. Light clients can trial-decrypt hybrid notes using the opt-in
 extensions in [^lwp-opaque-payloads]. Recipients can also opt into payment
-discovery tags through a separate hybrid receiver scheme to enable private
-payment discovery without scanning the chain, while standard hybrid addresses
-use compact scanning and trial decryption.
+discovery tags by attaching `tu`-only `MUST-understand` Metadata Item `0xE3`
+[^zip-316-pq-hybrid] to enable private payment discovery without scanning the
+chain, while standard `zu` hybrid addresses use compact scanning and trial
+decryption.
 
 
 # Motivation
@@ -130,15 +133,17 @@ Remaining privacy boundaries:
 
 * **Per-diversifier receiver unlinkability.** Each `(scope, j)` gets an
   independent `(ek, dk)`, so distinct receivers do not link by `ek`. Standard
-  hybrid receivers (scheme `0x00`) carry 32 random bytes in `payload[1658..1690]`,
-  preserving unlinkability even across repeated payments to the same address.
-  Receivers opting into PIR discovery (scheme `0x01`) link repeated
-  first-contact payments via static `tag_0` until stateful senders advance to
-  `tag_c` (stateless senders without retained or recovered channel state fall
-  back to `tag_0`). Because `channel_secret` derives from the first-contact
-  note key `K_0`, any holder of the sender's `ovk` or the recipient's external
-  UIVK can compute `channel_secret` and link subsequent `tag_c` payments on
-  that channel.
+  `zu` hybrid addresses (Typecode `0x05` without `0xE3`) carry 32 random bytes
+  in `payload[1658..1690]`, preserving unlinkability even across repeated
+  payments to the same address. Addresses opting into PIR discovery (`tu` with
+  Typecode `0x05` and `MUST-understand` Metadata Item `0xE3`
+  [^zip-316-pq-hybrid]) link repeated first-contact payments—and all repeat
+  payments from stateless senders—via static `tag_0` (allowing both
+  address-aware detection on a single payment and address-blind clustering of
+  two or more `tag_0` payments) until stateful senders advance to `tag_c`.
+  Because `channel_secret` derives from the first-contact note key `K_0`, any
+  holder of the sender's `ovk` or the recipient's external UIVK can compute
+  `channel_secret` and link subsequent `tag_c` payments on that channel.
 * **Bundle visibility and payload uniformity.** Among conforming wallets using
   honestly generated encapsulation keys, every Variant 1 `(4, 1)`
   `IronwoodJoinSplit` hybrid output carries a 1,658-byte compact Kemeleon § 5.1
@@ -149,9 +154,11 @@ Remaining privacy boundaries:
   dummies and downgrade ML-KEM to ECDH-only; parsers reject trivially degenerate
   keys as defense in depth. Parent consensus [^opaque-payloads] allows arbitrary
   bytes, so non-conforming (or active Variant 0) bundles remain distinguishable.
-* **Address stripping, coinbase exposure, and sweeping.** Because typecode
-  `0x05` carries raw `(d, pk_d)` in plaintext, a third party can strip
-  `scheme || ek` and re-encode `(d, pk_d)` as an ECDH-only receiver (`0x04`).
+* **Address stripping, `0xE3` malleability, coinbase exposure, and sweeping.**
+  Because typecode `0x05` carries raw `(d, pk_d)` in plaintext, an active
+  intermediary can strip `scheme || ek` and re-encode `(d, pk_d)` as a
+  classical Ironwood/Orchard receiver (`0x03`), or inject/strip Metadata Item
+  `0xE3` to rewrite between `zu` (`0x05`) and `tu` (`0x05` + `0xE3`).
   Mining to a receiver publishes its address via ZIP 213's all-zero `ovk`
   [^zip-0213], exposing that scope's classical `ivk` and ECDH-only notes to
   anyone who can solve discrete logarithms on Pallas (hybrid notes stay
@@ -168,8 +175,8 @@ Remaining privacy boundaries:
   entries in Opaque Output Payloads for Ironwood [^opaque-payloads] and no other consensus change.
 * Hybrid note confidentiality against an adversary that knows hybrid receivers and
   can compute Pallas discrete logarithms, with Kemeleon § 5.1 payloads (except
-  opt-in `tag_0` first-contact tags on scheme `0x01` addresses) indistinguishable
-  from uniform dummy payloads among conforming wallets.
+  opt-in `tag_0` tags on `tu` addresses carrying Metadata Item `0xE3`)
+  indistinguishable from uniform dummy payloads among conforming wallets.
 * Deterministic per-diversifier ML-KEM-1024 derivation from the account's NU9
   Ironwood full viewing key (supporting FVK viewing and a 97-byte UIVK item),
   with seed restoration over the normative 10-address gap window (ZIP 333
@@ -213,7 +220,7 @@ layout `encoded_ct || tag`:
 | --- | --- | ---: | --- |
 | `0..1498` | `r` | `1,498` | `VectorEncodeR(u, 4)`: 11,981-bit big-endian integer, top 3 bits of byte `0` randomized [^kemeleon-02] |
 | `1498..1658` | `c_2` | `160` | `ByteEncode_5(Compress_5(v))` (256 5-bit coefficients, $1/105$ rejection on zeros) |
-| `1658..1690` | `tag` | `32` | 32-byte tag slot (32 random bytes for scheme `0x00`; `tag_0`, `tag_c`, or `change_tag_k` for opt-in PIR discovery) |
+| `1658..1690` | `tag` | `32` | 32-byte tag slot (32 random bytes when `0xE3` is absent; `tag_0`, `tag_c`, or `change_tag_k` when opting into PIR discovery via `0xE3`) |
 | **Total** | | **`1,690`** | Fixed `vOpaquePayloads[i]` (`1,658` B Kemeleon § 5.1 ciphertext + `32` B tag) |
 
 ## Constants
@@ -302,18 +309,20 @@ Encapsulation keys use raw 1,568-byte FIPS 203 encoding (not Kemeleon-encoded).
 hybrid_ironwood_ivk = scheme(1) || dk_ext(32) || ivk_ext(32) || kem_ivk_root_0(32)   (97 bytes)
 ```
 
-`scheme` is `0x00` (standard inline ML-KEM-1024) or `0x01` (inline ML-KEM-1024
-with PIR discovery), and `dk_ext || ivk_ext` is the 64-byte external Ironwood
-IVK derived from `raw_fvk` [^protocol-orchard-keys] [^zip-0316]; holders MUST
-verify it parses canonically. Carried as the sole item of a Revision 2 UIVK
-(`uvi` / `uvitest` / `uviregtest`) under provisional ZIP 316 typecode `0x05`,
-this item is a separate, explicit export from `raw_fvk` (ordinary UFVK encoding
-and UFVK-to-UIVK conversion do not produce it). It derives all external hybrid
-receivers, `dk_{0,j}`, and `tag_0` without exposing `nk`, `ovk`, or
-`kem_ivk_root_1` (formal typecode registration in [Open Issues]). Because the
-UIVK decrypts incoming external first-contact notes and learns `K_0`, it can
-also derive `channel_secret` and watch subsequent `tag_c` payments on those
-external channels.
+For inline ML-KEM-1024, `scheme` is `0x00`, and `dk_ext || ivk_ext` is the
+64-byte external Ironwood IVK derived from `raw_fvk` [^protocol-orchard-keys]
+[^zip-0316]; holders MUST verify it parses canonically with
+$\mathsf{LEOS2IP}_{256}(\underline{\mathsf{ivk}}_{\mathsf{ext}}) \in \{1, \dots, q_{\mathbb{P}} - 1\}$.
+Container rules, Revision 2 `uvi` (`uvi` / `uvitest` / `uviregtest`) sole
+non-Metadata Item enforcement, optional `0xC0`/`0xE3` Metadata Items, UIVK
+account deduplication, and reserved UFVK handling under Typecode `0x05` are
+specified normatively in [^zip-316-pq-hybrid]. This item is a separate,
+explicit export from `raw_fvk` (ordinary UFVK encoding and UFVK-to-UIVK
+conversion do not produce it). It derives all external hybrid receivers,
+`dk_{0,j}`, and `tag_0` without exposing `nk`, `ovk`, or `kem_ivk_root_1`.
+Because the UIVK decrypts incoming external first-contact notes and learns
+`K_0`, it can also derive `channel_secret` and watch subsequent `tag_c`
+payments on those external channels.
 
 ### Self-change discovery tag key and outgoing viewing keys
 
@@ -326,21 +335,23 @@ intermediates from memory when no longer needed.
 
 ## Receivers
 
-Hybrid Ironwood receivers are carried under provisional ZIP 316 [^zip-0316]
-typecode `0x05` (`PQHybridIronwood`; formal assignment in [Open Issues]) as the
-**sole item** of a Revision 2 shielded-only Unified Address (`zu` Mainnet,
-`zutest` Testnet, `zuregtest` Regtest). Typecode `0x05` MUST NOT be combined
-with companion receivers or metadata items in a Unified Address, and MUST NOT
-appear in Revision 0 or transparent-including (`tu`) addresses. Conforming
-hybrid-aware Unified Address parsers MUST reject as invalid the entire Unified
-Address if typecode `0x05` appears alongside any other receiver or metadata
-item, appears in a Revision 0 or transparent-including (`tu`) address, has
-invalid length (`< 44` bytes, or `≠ 1,612` bytes for `scheme ∈ {0x00, 0x01}`),
-fails canonical `d || pk_d` validation below, or fails FIPS 203 § 7.2 `ek`
-validation. Conforming hybrid senders MUST refuse to pay any rejected Unified
-Address and MUST NOT fall back to paying companion receivers or using ECDH-only
-delivery. (Legacy parsers unaware of typecode `0x05` treat it as an unknown
-opaque item per ZIP 316.)
+Hybrid Ironwood receivers use ZIP 316 Typecode `0x05` (`PQ Hybrid Ironwood`)
+and optional `tu`-only `MUST-understand` Metadata Item `0xE3` (`PIR Payment
+Discovery Opt-In`) as registered in [^zip-316-pq-hybrid]:
+
+* **Standard hybrid address:** Revision 2 shielded-only Unified Address
+  (`zu` / `zutest` / `zuregtest`) whose sole non-Metadata Item is Typecode
+  `0x05` (`scheme = 0x00`), without `0xE3`.
+* **PIR-discovery hybrid address:** Revision 2 `tu` / `tutest` / `turegtest`
+  Unified Address whose sole non-Metadata Item is Typecode `0x05`
+  (`scheme = 0x00`), accompanied by Metadata Item `0xE3`
+  (`discovery_version = 0x01`).
+
+Container placement, Revision 2 Metadata Item co-existence, sole non-Metadata
+Item rejection, and unrecognized-scheme preservation rules are specified
+normatively in [^zip-316-pq-hybrid]. Conforming hybrid senders MUST refuse to
+pay any rejected Unified Address or unrecognized `scheme` and MUST NOT fall
+back to companion receivers or ECDH-only delivery.
 
 Every typecode `0x05` receiver begins with the 43-byte raw Ironwood address
 `d(11) || pk_d(32)` [^protocol-orchard-addr], followed by a 1-byte delivery
@@ -352,30 +363,28 @@ typecode 0x05 receiver = address(43) || scheme(1) || scheme_data(...)
 
 | `scheme` | Name | `scheme_data` | Total length | Sender `payload[1658..1690]` |
 | --- | --- | --- | ---: | --- |
-| `0x00` | Inline ML-KEM-1024 (standard) | `ek` (1,568 B) | `1,612` B | 32 fresh CSPRNG random bytes |
-| `0x01` | Inline ML-KEM-1024 + PIR discovery | `ek` (1,568 B) | `1,612` B | `tag_0` on first contact; `tag_c` (`c >= 1`) on follow-ups |
-| `0x02..=0xFF` | Reserved / future schemes (e.g., short PKI-PIR receiver [^pki-pir]) | Scheme-defined | Scheme-defined | Refuse to pay if unrecognized |
+| `0x00` | Inline ML-KEM-1024 | `ek` (1,568 B) | `1,612` B | 32 fresh CSPRNG bytes (without `0xE3`); `tag_0` or `tag_c` (with `tu`-only Metadata `0xE3`, version `0x01`) |
+| `0x01..=0xFF` | Reserved / future Pallas-hybrid schemes (e.g., PKI-PIR [^pki-pir], Xiphos [^full-pq-privacy]) | Scheme-defined | Scheme-defined ($\ge 44$ B) | Refuse to pay if unrecognized |
 
-Parsers MUST require at least 44 bytes (43-byte `address` plus 1-byte
-`scheme`), enforce the exact length (`1,612` bytes) for schemes `0x00` and
-`0x01`, and preserve unrecognized scheme bytes (`0x02..=0xFF`) opaquely without
-imposing a length on `scheme_data`. Every conforming sending wallet, including
-non-PIR wallets that only issue scheme `0x00` addresses, MUST support paying
-both scheme `0x00` and scheme `0x01` receivers (computing `tag_0` on first
-contact or when stateless, and SHOULD compute bilateral `tag_c` on subsequent
-payments when local or `ovk`-recovered channel state is available, without
-needing to implement PIR itself). Senders MUST refuse
-to pay any unrecognized scheme and MUST NOT fall back to scheme `0x00` or
-ECDH-only encryption.
+Every conforming sending wallet, including non-PIR wallets that only issue
+standard `zu` addresses without `0xE3`, MUST support paying `scheme 0x00`
+receivers both without `0xE3` (random tag bytes) and with `tu`-only Metadata
+Item `0xE3` version `0x01` (computing `tag_0` on first contact or when
+stateless, and SHOULD compute bilateral `tag_c` on subsequent payments when
+local or `ovk`-recovered channel state is available, without needing to
+implement PIR itself). Mode selection is keyed strictly on the presence or
+absence of `0xE3`, never on the `tu` HRP alone.
 
-Before accepting or encapsulating to a scheme `0x00` or `0x01` receiver,
-parsers and senders MUST validate both components and refuse the receiver on
+Before accepting or encapsulating to a `scheme 0x00` receiver, validating
+Consumers and senders MUST validate both components and refuse the receiver on
 any failure:
 
 * **Canonical Ironwood address (`address[0..43] = d || pk_d`).** Verify per
   [^protocol-orchard-addr] and [^protocol-orchard-keys] that
-  `KA^Orchard.ParsePublic(pk_d) ≠ ⊥` (canonical non-identity Pallas point) and
-  `DiversifyHash^Orchard(d) ≠ ⊥`.
+  $\mathsf{abst}_{\mathbb{P}}(\underline{\mathsf{pk\_d}}) \notin \{\bot, \mathcal{O}_{\mathbb{P}}\}$
+  (canonical non-identity Pallas point in $\mathbb{P}^*$; note that
+  $\mathsf{DiversifyHash}^{\mathsf{Orchard}}(\underline{\mathsf{d}})$ is total
+  into $\mathbb{P}^*$).
 * **ML-KEM-1024 encapsulation key (`ek`, FIPS 203 § 7.2 [^fips-203]).**
   Interpret the leading 1,536 bytes as 1,024 unsigned 12-bit little-endian
   integers, each strictly less than `3,329` (the trailing 32-byte seed is
@@ -383,34 +392,37 @@ any failure:
   parsers and senders MUST also reject trivially degenerate `ek` values whose
   leading 1,024 coefficients are all equal (including all-zero `t = [0x00]x1536`).
 
-Wallets issue external hybrid receivers to payers (using scheme `0x00` by
-default, or scheme `0x01` when explicitly opting into PIR payment discovery)
-and pay self-change to internal index `j = 0` (`change_tag_k` applies
-exclusively to internal index `j = 0`; full-scanning wallets check internal
-index `j = 0` and any additionally issued internal indices).
+Wallets issue external hybrid receivers to payers (standard `zu` without `0xE3`
+by default, or `tu` with `0xE3` version `0x01` when explicitly opting into PIR
+payment discovery) and pay self-change to internal index `j = 0` (`change_tag_k`
+applies exclusively to internal index `j = 0`; full-scanning wallets check
+internal index `j = 0` and any additionally issued internal indices).
 
 ## Discovery tags
 
 Every hybrid output populates the 32-byte slot `payload[1658..1690]` according
-to the receiver's delivery scheme. All structured tag derivations below use the
-32-byte $\underline{\mathsf{genesis\_hash}}$ defined in [Constants] (internal
-`SHA256d` wire byte order) and `ek` digest $\underline{\mathsf{D}}$ matching
-[^pki-pir].
+to whether the recipient address carries Metadata Item `0xE3`
+(`discovery_version = 0x01`) [^zip-316-pq-hybrid]. All structured tag
+derivations below use the 32-byte $\underline{\mathsf{genesis\_hash}}$ defined
+in [Constants] (internal `SHA256d` wire byte order) and `ek` digest
+$\underline{\mathsf{D}}$ matching [^pki-pir].
 
-### Standard external receivers (scheme `0x00`)
+### Standard external receivers (without Metadata `0xE3`)
 
-When paying a standard scheme `0x00` receiver, senders MUST fill
+When paying any valid Revision 2 Unified Address (`zu` or `tu`) carrying a
+`scheme 0x00` receiver without Metadata Item `0xE3`, senders MUST fill
 `payload[1658..1690]` with 32 fresh uniform random bytes from a CSPRNG. No
-discovery tag state is maintained for scheme `0x00` payments.
+discovery tag state is maintained for non-`0xE3` payments.
 
-### First-contact tag for PIR receivers (scheme `0x01`)
+### First-contact tag for PIR receivers (`tu` with Metadata `0xE3`, version `0x01`)
 
 Every conforming sending wallet, including non-PIR wallets that only issue
-scheme `0x00` addresses, MUST support paying scheme `0x01` receivers by
+standard `zu` addresses, MUST support paying `tu` addresses carrying
+`scheme 0x00` and Metadata Item `0xE3` (`discovery_version = 0x01`) by
 computing `tag_0` on first contact (and as a stateless fallback when no channel
 state is locally stored or recovered via `ovk`) and SHOULD emit `tag_c` on
 subsequent payments when channel state is available, without needing to
-implement PIR itself. For an initial or stateless payment to a scheme `0x01`
+implement PIR itself. For an initial or stateless payment to a `0xE3`-enabled
 receiver $(\underline{\mathsf{d}}, \underline{\mathsf{pk\_d}}, \underline{\mathsf{ek}})$,
 senders MUST set `tag = tag_0`:
 
@@ -426,7 +438,7 @@ equality `payload[1658..1690] == tag_0`.
 
 ### Bilateral follow-up channel tag (`tag_c`)
 
-An initial `tag_0` payment to a scheme `0x01` receiver establishes a bilateral
+An initial `tag_0` payment to a `0xE3`-enabled receiver establishes a bilateral
 channel keyed by that payment's 32-byte hybrid note encryption key
 $\underline{\mathsf{K}}_0$ (`K` from [Note encryption]). The recipient learns
 $\underline{\mathsf{K}}_0$ upon decrypting the first-contact note, and the
@@ -470,7 +482,7 @@ The sender writes `tag_c` into `payload[1658..1690]` before computing
   skipped counters (evicting the oldest skipped counter if more than `20` are
   outstanding), and verify all 32 bytes of `tag_c` against `cmx` in constant
   time before decapsulating. To bound `tag_0`-flooding denial-of-service from
-  unauthenticated dust outputs sent to a published scheme `0x01` address,
+  unauthenticated dust outputs sent to a published `0xE3`-enabled address,
   recipients SHOULD enforce a bounded, evictable channel-watch capacity (for
   example, requiring a minimum value threshold or LRU eviction of inactive
   channels) and rely on full scanning to recover payments on evicted channels.
@@ -568,12 +580,12 @@ to every Variant 1 bundle (enumerating outputs in JoinSplit-then-output order;
 unpaired spends such as `KeySwitch10x2` inputs `2..9` emit no outputs or
 payloads):
 
-* **Hybrid output (payment or change).** Validate `ek` (FIPS 203 § 7.2),
-  populate the 32-byte `tag` per [Discovery tags] (32 random bytes for scheme
-  `0x00`; `tag_0` or `tag_c` for scheme `0x01`; `change_tag_k` or 32 random
-  bytes for change), run the Kemeleon § 5.1 retry
-  loop for `(ss, encoded_ct)`, set `payload = encoded_ct || tag` (`1,690` B),
-  derive `K` from `ss`, and encrypt under `K` ([Note encryption]).
+* **Hybrid output (payment or change).** Validate `ek` (FIPS 203 § 7.2 and
+  non-degeneracy), populate the 32-byte `tag` per [Discovery tags] (32 random
+  bytes when `0xE3` is absent; `tag_0` or `tag_c` when `0xE3` version `0x01`
+  is present; `change_tag_k` or 32 random bytes for change), run the Kemeleon
+  § 5.1 retry loop for `(ss, encoded_ct)`, set `payload = encoded_ct || tag`
+  (`1,690` B), derive `K` from `ss`, and encrypt under `K` ([Note encryption]).
 * **Every other output** (ECDH-only, padding, zero-value outputs). Attach a `1,690`-byte uniform dummy payload from a CSPRNG (no throwaway encapsulation needed). Encrypt
   ordinarily, except a zero-value dummy paired with a non-dummy spend when
   `enableCrossAddress = 0` keeps uniform random `encCiphertext` per ZIP 2006
@@ -583,12 +595,14 @@ Sender rules:
 
 * MUST NOT send ECDH-only payments to hybrid receivers (even beside a hybrid
   output).
-* MUST support paying both scheme `0x00` and scheme `0x01` receivers
-  ([Discovery tags]): fill `payload[1658..1690]` with 32 random bytes for
-  scheme `0x00`, compute `tag_0` on first contact (or when stateless) for
-  scheme `0x01`, and SHOULD compute `tag_c` on subsequent payments when local
-  or `ovk`-recovered channel state is available, even if the sending wallet
-  only issues scheme `0x00` addresses and does not implement PIR itself.
+* MUST support paying `scheme 0x00` receivers both without `0xE3` and with
+  `tu`-only Metadata Item `0xE3` (`discovery_version = 0x01`)
+  ([Discovery tags]): fill `payload[1658..1690]` with 32 random bytes when
+  `0xE3` is absent (on `zu` or `tu`), compute `tag_0` on first contact (or
+  when stateless) when `0xE3` version `0x01` is present, and SHOULD compute
+  `tag_c` on subsequent payments when local or `ovk`-recovered channel state
+  is available, even if the sending wallet only issues standard `zu` addresses
+  and does not implement PIR itself.
 * MUST draw fresh secret CSPRNG randomness for each encapsulation attempt,
   Kemeleon § 5.1 encoding step, and uniform dummy payload.
 * MUST NOT encrypt the same note, payload, and context twice with different
@@ -638,7 +652,7 @@ nullifier as `rho`, restarting at `0` per JoinSplit, or compact 52-byte prefix),
 bundle variant, `1,690`-byte `payload` (mandatory for Variant 1 `(4, 1)`
 outputs; absent for Variant 0), and coinbase status:
 
-1. Parse `epk = KA^Orchard.ParsePublic(ephemeralKey)`. If `epk == ⊥`, reject
+1. Parse `epk = abst_P(ephemeralKey)`. If `epk ∈ {⊥, O_P}`, reject
    the output (no match) without calling `KA^Orchard.Agree`.
 2. If Variant 1 `(4, 1)`, verify that the `1,690`-byte `payload` is present
    (if a light-client RPC or server omits `payload` for a Variant 1 output,
@@ -670,15 +684,15 @@ outputs; absent for Variant 0), and coinbase status:
 5. Otherwise no match.
 
 Implementations SHOULD reuse `Kemeleon.DecodeCtxtR(payload[0..1658])` and
-`entry_hash` across candidate keys. Strictly for `scheme 0x01` receivers and
+`entry_hash` across candidate keys. Strictly for `0xE3`-enabled receivers and
 `change_tag_k`-tagged self-change, implementations MAY pre-filter by matching
 `payload[1658..1674]` against watched 16-byte lookups and verifying full
 `payload[1658..1690]` in constant time (exact equality for `tag_0`, or
 `cmx`-bound verification for `tag_c` and `change_tag_k`) before
 `ML-KEM.Decaps` (and MAY optionally trial-decapsulate without tag filtering
 when restoring against non-conforming senders). Implementations MUST NOT apply
-tag pre-filtering to `scheme 0x00` receivers or random-tag self-change outputs,
-whose tag slots contain uniform random bytes.
+tag pre-filtering to standard non-`0xE3` receivers or random-tag self-change
+outputs, whose tag slots contain uniform random bytes.
 
 Per ZIP 307 [^zip-0307], compact 52-byte scanning omits Poly1305 and yields
 candidates only. Wallets MUST NOT credit balance or grant coinbase exemption
@@ -710,7 +724,7 @@ JoinSplit input nullifier `rho` (32-byte wire encoding), and either the full
    `payload`), derive `ock` (using `ovk_use`, `rho`, `cmx`, `ephemeralKey`) and
    `ock'` as in [Note encryption], decrypt `outCiphertext` under `ock'` (IETF
    ChaCha20-Poly1305, `nonce = [0x00]x12`, empty associated data) to
-   `pk_d || K`, verify canonical `KA^Orchard.ParsePublic(pk_d) ≠ ⊥`, decrypt
+   `pk_d || K`, verify canonical $\mathsf{abst}_{\mathbb{P}}(\underline{\mathsf{pk\_d}}) \notin \{\bot, \mathcal{O}_{\mathbb{P}}\}$, decrypt
    `encCiphertext` under `K` (same AEAD parameters), verify `leadByte == 0x03`,
    derive `(rcm, psi, esk)` from `(rseed, rho)`, and verify that the recomputed
    `cmx` and `ephemeralKey` (from `esk` and `DiversifyHash^Orchard(d)`) match
@@ -777,15 +791,18 @@ Because `K` depends on `ss`, storing `pk_d || esk` breaks sender recovery. Encry
 
 ## Opt-in discovery tags and action binding
 
-Separating standard hybrid receivers (scheme `0x00`, random tag bytes) from
-PIR-discovery receivers (scheme `0x01`, `tag_0` and `tag_c`) makes the
-first-contact `tag_0` privacy trade-off explicit and opt-in. Non-PIR sending
-wallets only populate `tag_0` (and `tag_c`) when paying a scheme `0x01`
-address, without needing to implement PIR themselves, while standard addresses
-retain full unlinkability across repeated payments. Hashing all `1,690` bytes
-via `ZTxIdIrnPaylLeaf` binds both `encoded_ct` and `tag` into decryption and
-consensus commitments, preventing tag stripping or transplantation; `ek` is
-already hashed into `ss` by ML-KEM [^fips-203].
+Separating standard `zu` hybrid addresses (Typecode `0x05` without `0xE3`,
+random tag bytes) from opt-in PIR-discovery `tu` addresses (Typecode `0x05`
+plus `tu`-only `MUST-understand` Metadata Item `0xE3`, `tag_0` and `tag_c`
+[^zip-316-pq-hybrid]) preserves ZIP 316's `zu` on-chain indistinguishability
+invariant without exception and makes the first-contact `tag_0` privacy
+trade-off visible in the address prefix. Non-PIR sending wallets only populate
+`tag_0` (and `tag_c`) when `0xE3` is present, without needing to implement PIR
+themselves, while standard `zu` addresses retain full unlinkability across
+repeated payments. Hashing all `1,690` bytes via `ZTxIdIrnPaylLeaf` binds both
+`encoded_ct` and `tag` into decryption and consensus commitments, preventing
+tag stripping or transplantation; `ek` is already hashed into `ss` by ML-KEM
+[^fips-203].
 
 
 # Security Considerations
@@ -842,24 +859,26 @@ coefficients in [Receivers] blocks the trivial all-zero and constant-polynomial
 cases, though general maliciously generated `ek` values remain a payee-chosen
 trust assumption.
 
-For the 32-byte tag (`payload[1658..1690]`), standard scheme `0x00` outputs
-carry fresh uniform random bytes, and `change_tag_k` and bilateral `tag_c` are
+For the 32-byte tag (`payload[1658..1690]`), standard non-`0xE3` outputs carry
+fresh uniform random bytes, and `change_tag_k` and bilateral `tag_c` are
 indistinguishable from uniform random 32-byte strings assuming secret keys,
-fresh counters, and BLAKE2b PRF security. Static `tag_0` on opt-in scheme
-`0x01` addresses, however, can be computed by anyone who knows the receiver
-`(d, pk_d, D)`, making first-contact `tag_0` payloads distinguishable from
-dummy payloads and linking repeated `tag_0` payments to the same address until
-senders switch to `tag_c`.
+fresh counters, and BLAKE2b PRF security. Static `tag_0` on opt-in
+`0xE3`-enabled `tu` addresses, however, can be computed by anyone who knows
+the receiver `(d, pk_d, D)`, making first-contact (and stateless-sender)
+`tag_0` payloads distinguishable from dummy payloads and linking repeated
+`tag_0` payments to the same address—even to an address-blind observer when
+two or more `tag_0` outputs collide—until stateful senders switch to `tag_c`.
 
 ## Key privacy
 
 Because `encoded_ct` is indistinguishable from random bytes, it reveals nothing
-about the recipient's key to a passive observer. Standard scheme `0x00` outputs
-(random tag bytes) and pseudorandom tags (`change_tag_k`, `tag_c`) preserve
-that privacy, whereas static `tag_0` on opt-in scheme `0x01` addresses breaks
-key privacy on first contact whenever the receiver is known. Pairing Pallas
-ECDH with ML-KEM-1024 in parallel gives hybrid confidentiality only; payload
-uniformity and key privacy rest on ML-KEM and Module-LWE alone.
+about the recipient's key to a passive observer. Standard non-`0xE3` `zu`
+outputs (random tag bytes) and pseudorandom tags (`change_tag_k`, `tag_c`)
+preserve that privacy, whereas static `tag_0` on opt-in `0xE3`-enabled `tu`
+addresses breaks key privacy on first contact (and stateless repeats) whenever
+the receiver is known or paid multiple times. Pairing Pallas ECDH with
+ML-KEM-1024 in parallel gives hybrid confidentiality only; payload uniformity
+and key privacy rest on ML-KEM and Module-LWE alone.
 
 A single ML-KEM ciphertext has multiple valid Kemeleon encodings that all
 decapsulate to the same shared secret `ss`. Hashing the exact `1,690`-byte
@@ -882,8 +901,8 @@ keys, and distinct personalizations keep `K` and `ock'` unique and separated.
 Raw hybrid receivers do not bind `(d, pk_d)` to `ek`: substituting `ek` breaks
 recipient decryption while `outCiphertext` recovery still succeeds (see [Sender recovery]),
 and an adversary can trivially strip `scheme || ek` from a typecode `0x05`
-receiver to construct a valid `0x04` ECDH-only address targeting the same
-`(d, pk_d)`. Because hybrid and ordinary Ironwood receivers share one full
+receiver to construct a valid classical Ironwood/Orchard (`0x03`) address
+targeting the same `(d, pk_d)`. Because hybrid and ordinary Ironwood receivers share one full
 viewing key, ECDH-only downgrade refusal relies on wallet state or an
 account-level hybrid-only policy tracking hybrid-only diversifier indices
 (consensus accepts ECDH-only outputs). Removing the automatic Variant 0
@@ -967,13 +986,12 @@ required.
 
 # Open Issues
 
-* **ZIP 316 typecode registration (`0x05` / `PQHybridIronwood`).** ZIP 316
-  [^zip-0316] assigns `0x00`–`0x04`; `0x05` is provisional and NOT assigned by
-  this draft. Coordinate formal ZIP 316 registration for typecode `0x05`
-  covering: (1) inline schemes `0x00` and `0x01` (`address || scheme || ek`,
-  1,612 B), (2) future short PKI-PIR receiver scheme [^pki-pir], and (3) the
-  97-byte UIVK item `scheme || dk_ext || ivk_ext || kem_ivk_root_0`, retaining
-  the sole-item rule in Revision 2 shielded-only Unified Addresses.
+* **ZIP 316 typecode registration (`0x05` and `0xE3`).** Formal registration
+  of Typecode `0x05` (`PQ Hybrid Ironwood`, `scheme 0x00`, `1,612` B receiver
+  and `97` B UIVK) and `tu`-only `MUST-understand` Metadata Item `0xE3`
+  (`discovery_version = 0x01`) is tracked in the companion Update ZIP
+  [^zip-316-pq-hybrid]; reconcile the `1,613`-byte `scheme || flags` encoding
+  in [^hybrid-delivery] with this format before `Proposed`.
 * **Upstream `Zcash_IrnJSplOck` lock status.** Confirm that the final
   IronwoodJoinSplit specification [^ironwood-joinsplit] locks the base `ock`
   personalization (`"Zcash_IrnJSplOck"`) and input order
@@ -1030,6 +1048,8 @@ required.
 [^zip-0307]: [ZIP 307: Light Client Protocol for Payment Detection](zip-0307.rst)
 
 [^zip-0316]: [ZIP 316: Unified Addresses and Unified Viewing Keys](zip-0316.rst)
+
+[^zip-316-pq-hybrid]: [Draft Update ZIP: ZIP 316 Typecode Registration for PQ Hybrid Ironwood Receivers, Viewing Keys, and PIR Discovery Metadata](https://github.com/zcashlabs/zips/pull/9)
 
 [^zip-0326]: [ZIP 326: NU6.3 Consequences for Wallets](zip-0326.md)
 
