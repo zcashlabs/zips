@@ -608,16 +608,19 @@ to every Variant 1 bundle (enumerating outputs in JoinSplit-then-output order;
 unpaired spends such as `KeySwitch10x2` inputs `2..9` emit no outputs or
 payloads):
 
-* **Hybrid output (payment or change).** Validate `ek` (FIPS 203 § 7.2 and
+* **Hybrid output (payment, zero-value memo output targeting a hybrid
+  receiver, or self-change).** Validate `ek` (FIPS 203 § 7.2 and
   non-degeneracy), populate the 32-byte `tag` per [Discovery tags] (32 random
   bytes when `0xE3` is absent; `tag_0` or `tag_c` when `0xE3` version `0x01`
   is present; `change_tag_k` or 32 random bytes for change), run the Kemeleon
   § 5.1 retry loop for `(ss, encoded_ct)`, set `payload = encoded_ct || tag`
   (`1,690` B), derive `K` from `ss`, and encrypt under `K` ([Note encryption]).
-* **Every other output** (ECDH-only, padding, zero-value outputs). Attach a `1,690`-byte uniform dummy payload from a CSPRNG (no throwaway encapsulation needed). Encrypt
-  ordinarily, except a zero-value dummy paired with a non-dummy spend when
-  `enableCrossAddress = 0` keeps uniform random `encCiphertext` per ZIP 2006
-  [^zip-2006] and ZIP 326 [^zip-0326].
+* **Every other output** (ECDH-only outputs and zero-value dummy/padding
+  outputs). Senders MUST attach a `1,690`-byte uniform dummy payload from a
+  CSPRNG (no throwaway encapsulation is needed) and encrypt ordinarily per
+  [^ironwood-joinsplit] (using uniform random `encCiphertext` and 80-byte
+  random `outCiphertext` for zero-value dummy/padding outputs as specified by
+  [^ironwood-joinsplit]).
 
 Sender rules:
 
@@ -1083,8 +1086,6 @@ required.
 [^zip-0316]: [ZIP 316: Unified Addresses and Unified Viewing Keys](zip-0316.rst)
 
 [^zip-316-pq-hybrid]: [Draft Update ZIP: ZIP 316 Typecode Registration for PQ Hybrid Ironwood Receivers, Viewing Keys, and PIR Discovery Metadata](https://github.com/zcashlabs/zips/pull/9)
-
-[^zip-0326]: [ZIP 326: NU6.3 Consequences for Wallets](zip-0326.md)
 
 [^zip-0333]: [ZIP 333: Account-Level Receiver Discovery](zip-0333.md)
 
