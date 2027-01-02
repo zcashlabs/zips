@@ -36,7 +36,7 @@ Discovery tag
   random bytes for standard shielded-only `zu` hybrid addresses, a structured
   external tag (`tag_0` or `tag_c`) for addresses opting into a future Private
   Information Retrieval (PIR) payment discovery service via the Revision 2
-  `zpir` address prefix (`zpir` / `zpirtest` / `zpirregtest`)
+  `zd` address prefix (`zd` / `zdtest` / `zdregtest`)
   [^zip-316-pq-hybrid] [^payment-discovery], or an internal self-change tag
   (`change_tag_k`, or 32 uniform random bytes) controlled by wallet policy on
   internal index `j = 0`.
@@ -73,8 +73,8 @@ incoming-only viewing. Senders can recover outgoing notes using an outgoing
 viewing key together with either the full payload or its 32-byte commitment
 digest. Light clients can trial-decrypt hybrid notes using the opt-in
 extensions in [^lwp-opaque-payloads]. Recipients can also opt into payment
-discovery tags by issuing Revision 2 `zpir` Unified Addresses (`zpir` /
-`zpirtest` / `zpirregtest`) [^zip-316-pq-hybrid] to enable private payment
+discovery tags by issuing Revision 2 `zd` Unified Addresses (`zd` /
+`zdtest` / `zdregtest`) [^zip-316-pq-hybrid] to enable private payment
 discovery without scanning the chain, while standard `zu` hybrid addresses use
 compact scanning and trial decryption.
 
@@ -137,7 +137,7 @@ Remaining privacy boundaries:
   independent `(ek, dk)`, so distinct receivers do not link by `ek`. Standard
   `zu` hybrid addresses (Typecode `0x05`) carry 32 random bytes in
   `payload[1658..1690]`, preserving unlinkability even across repeated
-  payments to the same address. Addresses opting into PIR discovery (`zpir`
+  payments to the same address. Addresses opting into PIR discovery (`zd`
   with Typecode `0x05` [^zip-316-pq-hybrid]) link repeated first-contact
   payments—and all repeat payments from stateless senders—via static `tag_0`
   (allowing both address-aware detection on a single payment and
@@ -163,12 +163,12 @@ Remaining privacy boundaries:
   dummies and downgrade ML-KEM to ECDH-only; parsers reject trivially degenerate
   keys as defense in depth. Parent consensus [^opaque-payloads] allows arbitrary
   bytes, so non-conforming (or active Variant 0) bundles remain distinguishable.
-* **Address stripping, `zu`/`zpir` rewriting, coinbase exposure, and sweeping.**
+* **Address stripping, `zu`/`zd` rewriting, coinbase exposure, and sweeping.**
   Because typecode `0x05` carries raw `(d, pk_d)` in plaintext, an active
   intermediary can strip `scheme || ek` and re-encode `(d, pk_d)` as a
   classical Ironwood/Orchard receiver (`0x03`), or re-encode the same `0x05`
-  receiver between `zu` and `zpir`. Issuing the same external diversifier index
-  `j` as both `zu` and `zpir` would also link both addresses via identical
+  receiver between `zu` and `zd`. Issuing the same external diversifier index
+  `j` as both `zu` and `zd` would also link both addresses via identical
   `(d, pk_d, ek)`, so wallets draw external indices monotonically across modes.
   Mining to a receiver publishes its address via ZIP 213's all-zero `ovk`
   [^zip-0213], exposing that scope's classical `ivk` and ECDH-only notes to
@@ -176,7 +176,7 @@ Remaining privacy boundaries:
   confidential because `kem_ivk_root_scope` derives from `raw_fvk`). Sweeping
   a refused dust note by co-spending it with a spendable private note would
   correlate private funds with an attacker-originated note, and sweeping a
-  refused note to a `zpir` address would emit static `tag_0`, linking the sweep
+  refused note to a `zd` address would emit static `tag_0`, linking the sweep
   directly back to the published address; safe sweeps must therefore self-fund
   fees without co-spending spendable notes, avoid `tag_0` destinations, and
   remain subject to timing and amount correlation.
@@ -188,14 +188,14 @@ Remaining privacy boundaries:
   entries in Opaque Output Payloads for Ironwood [^opaque-payloads] and no other consensus change.
 * Hybrid note confidentiality against an adversary that knows hybrid receivers and
   can compute Pallas discrete logarithms, with Kemeleon § 5.1 payloads (except
-  opt-in `tag_0` tags on `zpir` addresses) indistinguishable from uniform dummy
+  opt-in `tag_0` tags on `zd` addresses) indistinguishable from uniform dummy
   payloads among conforming wallets.
 * Deterministic per-diversifier ML-KEM-1024 derivation from the account's NU9
   Ironwood full viewing key (supporting FVK viewing and a 97-byte UIVK item),
   with seed restoration over the normative 10-address gap window (ZIP 333
   [^zip-0333]).
 * Opt-in 32-byte external discovery tags (`tag_0` and bilateral `tag_c`) for
-  `zpir` PIR-discovery addresses, uniform random bytes for standard `zu` hybrid
+  `zd` PIR-discovery addresses, uniform random bytes for standard `zu` hybrid
   addresses, wallet-controlled `change_tag_k` (or uniform random bytes) for
   internal self-change, and sender recovery from scoped `ovk` / `ovk_internal`
   given either the `1,690`-byte payload or its 32-byte `ZTxIdIrnPaylLeaf`
@@ -236,7 +236,7 @@ layout `encoded_ct || tag`:
 | --- | --- | ---: | --- |
 | `0..1498` | `r` | `1,498` | `VectorEncodeR(u, 4)`: 11,981-bit big-endian integer, top 3 bits of byte `0` randomized [^kemeleon-02] |
 | `1498..1658` | `c_2` | `160` | `ByteEncode_5(Compress_5(v))` (256 5-bit coefficients, $1/105$ rejection on zeros) |
-| `1658..1690` | `tag` | `32` | 32-byte tag slot (32 random bytes for `zu` external outputs; `tag_0` or `tag_c` for `zpir` external outputs; `change_tag_k` or 32 random bytes for internal self-change) |
+| `1658..1690` | `tag` | `32` | 32-byte tag slot (32 random bytes for `zu` external outputs; `tag_0` or `tag_c` for `zd` external outputs; `change_tag_k` or 32 random bytes for internal self-change) |
 | **Total** | | **`1,690`** | Fixed `vOpaquePayloads[i]` (`1,658` B Kemeleon § 5.1 ciphertext + `32` B tag) |
 
 ## Constants
@@ -338,11 +338,11 @@ non-Metadata Item enforcement, optional ZIP 316 Viewing Key Birthday Height
 (`0xC0` [^zip-0316]) Metadata Items, UIVK account deduplication, and reserved
 UFVK handling under Typecode `0x05` are specified normatively in
 [^zip-316-pq-hybrid]. A watch-only wallet importing a Typecode `0x05` `uvi`
-UIVK selects its scanning mode (`zu` full-scanning vs. `zpir` PIR discovery,
+UIVK selects its scanning mode (`zu` full-scanning vs. `zd` PIR discovery,
 matching the primary wallet's configured mode) and derives external payment
-addresses as Revision 2 `zu` or `zpir` Unified Addresses accordingly; stateful
+addresses as Revision 2 `zu` or `zd` Unified Addresses accordingly; stateful
 watch-only wallets MUST NOT issue the same diversifier index `j` as both `zu`
-and `zpir`, and watch-only wallets MUST NOT rely on PIR tag pre-filtering to
+and `zd`, and watch-only wallets MUST NOT rely on PIR tag pre-filtering to
 discover payments sent to `zu` addresses. This item is a separate, explicit
 export from `raw_fvk` (ordinary UFVK encoding and UFVK-to-UIVK conversion do
 not produce it). It derives all external hybrid receivers, `dk_{0,j}`, and
@@ -370,25 +370,25 @@ Address prefixes registered in [^zip-316-pq-hybrid]:
 * **Standard hybrid address (`zu`):** Revision 2 shielded-only Unified Address
   (`zu` / `zutest` / `zuregtest`) whose sole non-Metadata Item is Typecode
   `0x05` (`scheme = 0x00`, `1,612` bytes).
-* **PIR-discovery hybrid address (`zpir`):** Revision 2 shielded-only
-  PIR-discovery Unified Address (`zpir` / `zpirtest` / `zpirregtest`) whose
+* **PIR-discovery hybrid address (`zd`):** Revision 2 shielded-only
+  PIR-discovery Unified Address (`zd` / `zdtest` / `zdregtest`) whose
   sole non-Metadata Item is Typecode `0x05` (`scheme = 0x00`, `1,612` bytes).
 
 Container placement, Revision 2 Metadata Item co-existence, sole non-Metadata
 Item rejection, and unrecognized-scheme preservation rules are specified
 normatively in [^zip-316-pq-hybrid]. Conforming hybrid senders and address
 parsers MUST reject Typecode `0x05` in any Revision 0 (`u`) or Revision 2 `tu`
-Unified Address, any `zpir` Unified Address that does not carry Typecode
+Unified Address, any `zd` Unified Address that does not carry Typecode
 `0x05` as its sole non-Metadata Item or that carries any unrecognized
 `MUST-understand` Metadata Item (future incompatible discovery tag versions on
-`zpir` MUST use a `MUST-understand` Metadata Item so v1 senders fail closed),
+`zd` MUST use a `MUST-understand` Metadata Item so v1 senders fail closed),
 any rejected Unified Address container, and any Typecode `0x05` receiver with
 an unrecognized `scheme` or invalid length (not `1,612` bytes for
 `scheme 0x00`). On any such rejection, senders MUST NOT fall back to random
 tag bytes, `tag_0`, companion receivers, or ECDH-only delivery.
 
 Every typecode `0x05` receiver has the same binary layout in both `zu` and
-`zpir`, beginning with the 43-byte raw Ironwood address `d(11) || pk_d(32)`
+`zd`, beginning with the 43-byte raw Ironwood address `d(11) || pk_d(32)`
 [^protocol-orchard-addr], followed by a 1-byte delivery `scheme` at offset
 `43` and scheme-specific data from offset `44`:
 
@@ -396,24 +396,24 @@ Every typecode `0x05` receiver has the same binary layout in both `zu` and
 typecode 0x05 receiver = address(43) || scheme(1) || scheme_data(...)
 ```
 
-| `scheme` | Name | `scheme_data` | Total length (`zu` and `zpir`) | Sender `payload[1658..1690]` |
+| `scheme` | Name | `scheme_data` | Total length (`zu` and `zd`) | Sender `payload[1658..1690]` |
 | --- | --- | --- | ---: | --- |
-| `0x00` | Inline ML-KEM-1024 | `ek` (1,568 B) | `1,612` B | 32 fresh CSPRNG bytes (`zu`); `tag_0` or `tag_c` (`zpir`) |
+| `0x00` | Inline ML-KEM-1024 | `ek` (1,568 B) | `1,612` B | 32 fresh CSPRNG bytes (`zu`); `tag_0` or `tag_c` (`zd`) |
 | `0x01..=0xFF` | Reserved / future Pallas-hybrid schemes (e.g., short PKI-PIR `D(32) \|\| rank_index(4)` = `80` B [^pki-pir], Xiphos `pk_d^X(992)` = `1,036` B [^full-pq-privacy]) | Scheme-defined | Scheme-defined ($\ge 44$ B) | Refuse to pay if unrecognized |
 
 Because `scheme` selects only how the sender obtains and uses the PQ key while
-the `zu` vs. `zpir` prefix selects the discovery-tag mode, future schemes such
+the `zu` vs. `zd` prefix selects the discovery-tag mode, future schemes such
 as short PKI-PIR receivers (`80` B total, `166`–`168` Bech32m chars) compose
-orthogonally with both `zu` and `zpir`.
+orthogonally with both `zu` and `zd`.
 
 Every conforming sending wallet, including non-PIR wallets that only issue
 standard `zu` addresses, MUST support paying `scheme 0x00` receivers on both
-`zu` (random tag bytes) and `zpir` (computing `tag_0` on first contact or when
+`zu` (random tag bytes) and `zd` (computing `tag_0` on first contact or when
 stateless, and SHOULD compute bilateral `tag_c` on subsequent payments when
 local or `ovk`-recovered channel state is available, without needing to
 implement PIR itself). Mode selection is keyed strictly on the validated `zu`
-vs. `zpir` prefix (and absence of unrecognized `MUST-understand` Metadata Items
-on `zpir`).
+vs. `zd` prefix (and absence of unrecognized `MUST-understand` Metadata Items
+on `zd`).
 
 Before accepting or encapsulating to a `scheme 0x00` receiver, validating
 Consumers and senders MUST validate both components and refuse the receiver on
@@ -433,10 +433,10 @@ any failure:
   leading 1,024 coefficients are all equal (including all-zero `t = [0x00]x1536`).
 
 Wallets issue external hybrid receivers to payers (`zu` for full-scanning mode
-or `zpir` for PIR-discovery mode per the wallet's configured scanning mode),
+or `zd` for PIR-discovery mode per the wallet's configured scanning mode),
 MUST allocate external diversifier indices `j` from a single persisted
-monotonic counter shared across `zu`, `zpir`, and classical issuance so the
-same index `j` is never issued as both `zu` and `zpir` (advancing to the next
+monotonic counter shared across `zu`, `zd`, and classical issuance so the
+same index `j` is never issued as both `zu` and `zd` (advancing to the next
 unused index when switching scanning modes), MUST record every external
 diversifier index `j` issued as Typecode `0x05` as hybrid-only, and MUST pay
 hybrid self-change strictly to internal index `j = 0` (where `change_tag_k` or
@@ -445,7 +445,7 @@ hybrid self-change strictly to internal index `j = 0` (where `change_tag_k` or
 ## Discovery tags
 
 Every hybrid output populates the 32-byte slot `payload[1658..1690]` according
-to whether the recipient address uses the `zu` or `zpir` prefix
+to whether the recipient address uses the `zu` or `zd` prefix
 [^zip-316-pq-hybrid]. All structured tag derivations below use the 32-byte
 $\underline{\mathsf{genesis\_hash}}$ defined in [Constants] (internal `SHA256d`
 wire byte order) and `ek` digest $\underline{\mathsf{D}}$ matching [^pki-pir].
@@ -456,15 +456,15 @@ When paying any valid Revision 2 `zu` Unified Address carrying a `scheme 0x00`
 receiver, senders MUST fill `payload[1658..1690]` with 32 fresh uniform random
 bytes from a CSPRNG. No discovery tag state is maintained for `zu` payments.
 
-### First-contact tag for PIR receivers (`zpir`)
+### First-contact tag for PIR receivers (`zd`)
 
 Every conforming sending wallet, including non-PIR wallets that only issue
-standard `zu` addresses, MUST support paying `zpir` addresses carrying
+standard `zu` addresses, MUST support paying `zd` addresses carrying
 `scheme 0x00` by computing `tag_0` on first contact (and as a stateless
 fallback when no channel state is locally stored or recovered via `ovk`) and
 SHOULD emit `tag_c` on subsequent payments when channel state is available,
 without needing to implement PIR itself. For an initial or stateless payment
-to a `zpir` receiver $(\underline{\mathsf{d}}, \underline{\mathsf{pk\_d}}, \underline{\mathsf{ek}})$,
+to a `zd` receiver $(\underline{\mathsf{d}}, \underline{\mathsf{pk\_d}}, \underline{\mathsf{ek}})$,
 senders MUST set `tag = tag_0`:
 
 $$\begin{aligned}
@@ -479,7 +479,7 @@ equality `payload[1658..1690] == tag_0`.
 
 ### Bilateral follow-up channel tag (`tag_c`)
 
-An initial `tag_0` payment to a `zpir` receiver establishes a bilateral
+An initial `tag_0` payment to a `zd` receiver establishes a bilateral
 channel keyed by that payment's 32-byte hybrid note encryption key
 $\underline{\mathsf{K}}_0$ (`K` from [Note encryption]). The recipient learns
 $\underline{\mathsf{K}}_0$ upon decrypting the first-contact note, and the
@@ -546,7 +546,7 @@ The sender MUST write `tag_c` into `payload[1658..1690]` before computing
   skipped counter if more than `20` are outstanding), and MUST verify all 32
   bytes of `tag_c` against `cmx` in constant time before decapsulating. To
   bound `tag_0`-flooding denial-of-service from unauthenticated dust outputs
-  sent to a published `zpir` address, recipients SHOULD enforce a
+  sent to a published `zd` address, recipients SHOULD enforce a
   bounded, evictable channel-watch capacity (for example, requiring a minimum
   value threshold or LRU eviction of inactive channels) and rely on full
   scanning to recover payments on evicted channels.
@@ -554,7 +554,7 @@ The sender MUST write `tag_c` into `payload[1658..1690]` before computing
 ### Self-change tag (`change_tag_k`)
 
 Internal self-change tag mode is controlled by wallet policy on internal index
-`j = 0`, independent of external `zu` / `zpir` prefixes. For internal
+`j = 0`, independent of external `zu` / `zd` prefixes. For internal
 self-change outputs
 (always targeting internal index `j = 0`), PIR-enabled wallets MUST compute the
 final JoinSplit output ordering and extracted note commitment
@@ -684,7 +684,7 @@ payloads):
 * **Hybrid output (payment, zero-value memo output targeting a hybrid
   receiver, or self-change).** Validate `ek` (FIPS 203 § 7.2 and
   non-degeneracy), populate the 32-byte `tag` per [Discovery tags] (32 random
-  bytes for `zu`; `tag_0` or `tag_c` for `zpir`; `change_tag_k` or 32 random
+  bytes for `zu`; `tag_0` or `tag_c` for `zd`; `change_tag_k` or 32 random
   bytes for change), run the Kemeleon § 5.1 retry loop for `(ss, encoded_ct)`,
   set `payload = encoded_ct || tag` (`1,690` B), derive `K` from `ss`, and
   encrypt under `K` ([Note encryption]).
@@ -699,13 +699,13 @@ Sender rules:
 
 * MUST NOT send ECDH-only payments to hybrid receivers (even beside a hybrid
   output).
-* MUST support paying `scheme 0x00` receivers on both `zu` and `zpir`
+* MUST support paying `scheme 0x00` receivers on both `zu` and `zd`
   ([Discovery tags]): reject Typecode `0x05` in Revision 0 or `tu` addresses
-  and reject any `zpir` address carrying an unrecognized `MUST-understand`
+  and reject any `zd` address carrying an unrecognized `MUST-understand`
   Metadata Item or non-`0x05` receiver (and MUST NOT fall back to 32 random
   tag bytes or `tag_0`), fill `payload[1658..1690]` with 32 random bytes when
   paying `zu`, compute `tag_0` on first contact (or when stateless) when
-  paying `zpir`, and SHOULD compute `tag_c` on subsequent payments when local
+  paying `zd`, and SHOULD compute `tag_c` on subsequent payments when local
   or `ovk`-recovered channel state is available, even if the sending wallet
   only issues standard `zu` addresses and does not implement PIR itself.
 * MUST draw fresh secret CSPRNG randomness for each encapsulation attempt,
@@ -800,7 +800,7 @@ outputs; absent for Variant 0), and coinbase status:
 5. Otherwise no match.
 
 Implementations SHOULD reuse `Kemeleon.DecodeCtxtR(payload[0..1658])` and
-`entry_hash` across candidate keys. Strictly for `zpir` receivers and
+`entry_hash` across candidate keys. Strictly for `zd` receivers and
 `change_tag_k`-tagged self-change, implementations MAY pre-filter by matching
 `payload[1658..1674]` against watched 16-byte lookups and verifying full
 `payload[1658..1690]` in constant time (exact equality for `tag_0`, or
@@ -825,7 +825,7 @@ Recipient rules:
 * MAY allow sweeping refused notes only under safe isolation rules: sweeps
   MUST target either the wallet's internal hybrid receiver (`j = 0`, using 32
   uniform random tag bytes or `change_tag_k`) or a fresh, unshared `zu`
-  receiver, MUST NOT target a `zpir` address or emit `tag_0`, MUST NOT co-spend
+  receiver, MUST NOT target a `zd` address or emit `tag_0`, MUST NOT co-spend
   refused notes with spendable notes (forbidding dust sweeps that cannot
   self-fund Variant 1 fees), SHOULD NOT co-spend multiple refused notes
   together, and SHOULD randomize sweep timing.
@@ -997,17 +997,17 @@ Because `K` depends on `ss`, storing `pk_d || esk` breaks sender recovery. Encry
 ## Opt-in discovery tags and action binding
 
 Separating standard `zu` hybrid addresses (Typecode `0x05`, random tag bytes)
-from opt-in PIR-discovery `zpir` addresses (Typecode `0x05`, carrying `tag_0`
+from opt-in PIR-discovery `zd` addresses (Typecode `0x05`, carrying `tag_0`
 and `tag_c` [^zip-316-pq-hybrid]) preserves ZIP 316's `zu` on-chain
 indistinguishability invariant without exception, avoids misleading users with
 a transparent-associated `tu` prefix on fully shielded funds, and makes the
 first-contact `tag_0` privacy trade-off visible in the address prefix. Keeping
 Typecode `0x05` binary-invariant (`1,612` B for `scheme 0x00`) across `zu` and
-`zpir` allows future schemes such as short PKI-PIR receivers (`80` B) and
+`zd` allows future schemes such as short PKI-PIR receivers (`80` B) and
 Xiphos (`1,036` B) to compose orthogonally with both prefixes, while future
-incompatible discovery tag versions on `zpir` can fail closed via ZIP 316's
+incompatible discovery tag versions on `zd` can fail closed via ZIP 316's
 `MUST-understand` Metadata range. Non-PIR sending wallets only populate
-`tag_0` (and `tag_c`) when paying `zpir`, without needing to implement PIR
+`tag_0` (and `tag_c`) when paying `zd`, without needing to implement PIR
 themselves, while standard `zu` addresses retain full unlinkability across
 repeated payments. Hashing all `1,690` bytes via `ZTxIdIrnPaylLeaf` binds both
 `encoded_ct` and `tag` into decryption and consensus commitments, preventing
@@ -1077,7 +1077,7 @@ fresh counters, and BLAKE2b PRF security. Reusing a counter (`k` in
 seed, or `c` in `tag_c`) emits an identical 128-bit lookup prefix across both
 mined outputs, linking them to any passive, address-blind observer with
 probability $1 - 2^{-128}$; uncoordinated multi-device wallets should therefore
-use 32 random tag bytes for self-change. Static `tag_0` on opt-in `zpir`
+use 32 random tag bytes for self-change. Static `tag_0` on opt-in `zd`
 addresses, however, can be computed by anyone who knows
 the receiver `(d, pk_d, D)`, making first-contact (and stateless-sender)
 `tag_0` payloads distinguishable from dummy payloads and linking repeated
@@ -1089,7 +1089,7 @@ two or more `tag_0` outputs collide—until stateful senders switch to `tag_c`.
 Because `encoded_ct` is indistinguishable from random bytes, it reveals nothing
 about the recipient's key to a passive observer. Standard `zu` outputs (random
 tag bytes) and pseudorandom tags (`change_tag_k`, `tag_c`) preserve that
-privacy, whereas static `tag_0` on opt-in `zpir` addresses breaks key privacy
+privacy, whereas static `tag_0` on opt-in `zd` addresses breaks key privacy
 on first contact (and stateless repeats) whenever
 the receiver is known or paid multiple times. Pairing Pallas ECDH with
 ML-KEM-1024 in parallel gives hybrid confidentiality only; payload uniformity
@@ -1201,11 +1201,11 @@ required.
 
 # Open Issues
 
-* **ZIP 316 registration (`0x05` and `zpir`).** Formal registration of
+* **ZIP 316 registration (`0x05` and `zd`).** Formal registration of
   Typecode `0x05` (`PQ Hybrid Ironwood`, `scheme 0x00`, invariant `1,612` B
-  receiver and `97` B UIVK) and the Revision 2 `zpir` prefix (`zpir` /
-  `zpirtest` / `zpirregtest`) is tracked in the companion Update ZIP
-  [^zip-316-pq-hybrid]; reconcile the `1,613`-byte `zpir` `flags` prototype in
+  receiver and `97` B UIVK) and the Revision 2 `zd` prefix (`zd` /
+  `zdtest` / `zdregtest`) is tracked in the companion Update ZIP
+  [^zip-316-pq-hybrid]; reconcile the `1,613`-byte `zd` `flags` prototype in
   `zakura-core/common` pull request #1519 and `zakura-core/wallet-libraries`
   pull request #788 ([^hybrid-delivery]) with this invariant `1,612`-byte
   format before `Proposed`.
@@ -1268,7 +1268,7 @@ required.
 
 [^zip-0316]: [ZIP 316: Unified Addresses and Unified Viewing Keys](zip-0316.rst)
 
-[^zip-316-pq-hybrid]: [Draft Update ZIP: ZIP 316 Registration for PQ Hybrid Ironwood Receivers, Viewing Keys, and the zpir Address Prefix](https://github.com/zcashlabs/zips/pull/9)
+[^zip-316-pq-hybrid]: [Draft Update ZIP: ZIP 316 Registration for PQ Hybrid Ironwood Receivers, Viewing Keys, and the zd Address Prefix](https://github.com/zcashlabs/zips/pull/9)
 
 [^zip-0333]: [ZIP 333: Account-Level Receiver Discovery](zip-0333.md)
 
