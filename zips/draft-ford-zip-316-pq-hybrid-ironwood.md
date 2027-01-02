@@ -1,5 +1,5 @@
     ZIP: Unassigned
-    Title: ZIP 316 Registration for PQ Hybrid Ironwood Receivers, Viewing Keys, and the zpir Address Prefix
+    Title: ZIP 316 Registration for PQ Hybrid Ironwood Receivers, Viewing Keys, and the zd Address Prefix
     Owners: Ryan Quinn Ford <ryan@zcashlabs.com>
     Status: Draft
     Category: Standards / Wallet
@@ -46,7 +46,7 @@ shielded payments in the Ironwood pool with two coordinated additions:
   `scheme 0x00` [^hybrid-mlkem1024] and reserving `0x01..=0xFF` for future
   Pallas-hybrid Ironwood schemes (such as PKI-PIR or Xiphos
   [^full-pq-privacy]).
-* **The `zpir` Unified Address prefix (`zpir` / `zpirtest` / `zpirregtest`)**,
+* **The `zd` Unified Address prefix (`zd` / `zdtest` / `zdregtest`)**,
   a shielded-only Revision 2 Unified Address variant carrying Typecode `0x05`
   as its sole non-Metadata Item that instructs Senders to populate opt-in
   Private Information Retrieval (PIR) discovery tags (`tag_0` / `tag_c`) in
@@ -55,11 +55,11 @@ shielded payments in the Ironwood pool with two coordinated additions:
 Requiring Typecode `0x05` to be the sole non-Metadata Item stops accidental
 downgrade to classical companion receivers by honest legacy Consumers while
 keeping Revision 2 Metadata Items usable. Separating opt-in PIR discovery into
-the `zpir` prefix—rather than placing it in `zu` or `tu`—preserves ZIP 316's
+the `zd` prefix—rather than placing it in `zu` or `tu`—preserves ZIP 316's
 `zu` indistinguishability guarantee, avoids misleading users with a
 transparent-associated `tu` prefix on fully shielded funds, and makes
 first-contact tag linkability visually distinct while keeping Typecode `0x05`'s
-wire encoding identical across `zu` and `zpir`.
+wire encoding identical across `zu` and `zd`.
 
 
 # Motivation
@@ -79,7 +79,7 @@ outputs [^opaque-payloads], supporting two wallet scanning modes:
 
 1. **Full scanning (`zu`):** Outputs carry 32 uniform random bytes in the tag
    slot, satisfying ZIP 316's `zu` on-chain indistinguishability guarantee.
-2. **Opt-in PIR payment discovery (`zpir`):** Outputs carry a deterministic
+2. **Opt-in PIR payment discovery (`zd`):** Outputs carry a deterministic
    first-contact tag (`tag_0`) followed by bilateral channel tags (`tag_c`),
    enabling sublinear private payment discovery without scanning all opaque
    payloads—at the cost of on-chain linkability across repeated first-contact
@@ -88,13 +88,13 @@ outputs [^opaque-payloads], supporting two wallet scanning modes:
 Because static `tag_0` introduces on-chain distinguishability, ZIP 316
 Revision 2 forbids it inside `zu` addresses. Conversely, reusing the `tu`
 prefix for fully shielded post-quantum addresses misleads users who associate
-`t` prefixes with unshielded transparent funds, even though `zpir` outputs
+`t` prefixes with unshielded transparent funds, even though `zd` outputs
 keep amounts, memos, and spend graphs fully shielded. Introducing a dedicated
-`zpir` Revision 2 address prefix (`zpir` / `zpirtest` / `zpirregtest`) paired
+`zd` Revision 2 address prefix (`zd` / `zdtest` / `zdregtest`) paired
 with an invariant Typecode `0x05` Receiver encoding cleanly separates all
-three privacy tiers (`zu` = full shielded privacy, `zpir` = shielded with
+three privacy tiers (`zu` = full shielded privacy, `zd` = shielded with
 discoverable on-chain tag, `tu` = transparent-capable), causes legacy
-Consumers unaware of `zpir` to fail closed on `UnknownPrefix`, and allows
+Consumers unaware of `zd` to fail closed on `UnknownPrefix`, and allows
 future incompatible discovery tag versions to fail closed via ZIP 316's
 existing `MUST-understand` Metadata range (`0xE3..=0xFC`).
 
@@ -108,23 +108,23 @@ The privacy properties below are stated by adversarial role:
   Consumer unaware of `0x05` from selecting a companion classical receiver
   (`0x00`, `0x01`, `0x02`, `0x03`, or `0x04`) and silently downgrading note
   confidentiality: a legacy Consumer finds no recognized receiver and fails
-  closed. Likewise, any Consumer unaware of the `zpir` HRP rejects `zpir`
+  closed. Likewise, any Consumer unaware of the `zd` HRP rejects `zd`
   addresses immediately rather than silently sending random tag bytes that a
   PIR-only wallet would miss.
-* **Active intermediary (address stripping, `zu`/`zpir` rewriting, and diversifier reuse).**
+* **Active intermediary (address stripping, `zu`/`zd` rewriting, and diversifier reuse).**
   Because Typecode `0x05` embeds the 43-byte Pallas address `d || pk_d` in
   plaintext (derived from the account's shared `dk_ext || ivk_ext`), neither
   the sole-item rule nor the HRP prevents an active attacker from stripping
   `scheme || scheme_data` and re-encoding `d || pk_d` as a classical
   Ironwood/Orchard address (`0x03`), nor from unjumbling and re-encoding the
-  same Typecode `0x05` Item between `zu` and `zpir` (forcing honest senders to
+  same Typecode `0x05` Item between `zu` and `zd` (forcing honest senders to
   emit linkable `tag_0` values on a `zu` address, or stripping PIR tags from a
-  `zpir` address so a PIR-only wallet misses payments). Furthermore, issuing
-  the same diversifier index $j$ as both `zu` and `zpir` (or as both classical
+  `zd` address so a PIR-only wallet misses payments). Furthermore, issuing
+  the same diversifier index $j$ as both `zu` and `zd` (or as both classical
   and hybrid) exposes identical `d || pk_d` (and `ek`) across both addresses,
   deterministically linking them. Stateful wallets therefore draw external
   indices from a single persisted monotonic counter shared across `zu`,
-  `zpir`, and classical issuance and never reuse $j$ across modes (see
+  `zd`, and classical issuance and never reuse $j$ across modes (see
   [Specification]), though stateless UIVK derivation or uncoordinated
   multi-device wallets cannot enforce cross-device non-reuse; refusal of
   classical downgrade outputs relies on wallet policy per [^hybrid-mlkem1024].
@@ -135,22 +135,22 @@ The privacy properties below are stated by adversarial role:
   diversifier unlinkability across all $2^{88}$ external addresses of that
   account (and decrypts classical Ironwood notes). ML-KEM-1024 (`scheme 0x00`)
   still preserves post-quantum note confidentiality for hybrid outputs.
-* **Address-blind and address-aware chain observers (`zu` vs. `zpir`).**
+* **Address-blind and address-aware chain observers (`zu` vs. `zd`).**
   Under `zu` (Typecode `0x05`), `scheme 0x00` outputs carry a Kemeleon-encoded
   ciphertext plus 32 uniform random bytes inside Variant 1 `(4, 1)`
   `IronwoodJoinSplit` payloads [^opaque-payloads]. Assuming all conforming
   Variant 1 shielded outputs share identical framing and payload length and
   relying on the Module-LWE, Kemeleon, and key-derivation security assumptions
   of [^hybrid-mlkem1024], `zu` transactions satisfy ZIP 316's `zu`
-  indistinguishability rule. Under `zpir`, first-contact payments—and *every*
+  indistinguishability rule. Under `zd`, first-contact payments—and *every*
   repeat payment from stateless senders such as exchanges, custodians, or
   restored wallets—carry a static `tag_0`: an address-aware observer can
   detect even a single such payment, and an address-blind chain observer can
   cluster two or more `tag_0` payments to the same address because identical
   `tag_0` values collide with probability $1$ (versus $2^{-256}$ for random
-  bytes). Giving PIR discovery its own `zpir` prefix makes this privacy
+  bytes). Giving PIR discovery its own `zd` prefix makes this privacy
   trade-off visible to users (for example, warning against posting a static
-  `zpir` address for public donations) without conflating it with transparent
+  `zd` address for public donations) without conflating it with transparent
   `tu` addresses.
 * **Untrusted lightwallet and PIR servers.** Submitting plaintext `tag_0` or
   `tag_c` queries to an untrusted server links client network identity to
@@ -171,16 +171,16 @@ The privacy properties below are stated by adversarial role:
 # Requirements
 
 * Assign Typecode `0x05` (`PQ Hybrid Ironwood`) in ZIP 316's Typecode Registry
-  as a Revision 2 Shielded Receiver (permitted in `zu` and `zpir`, disallowed
+  as a Revision 2 Shielded Receiver (permitted in `zu` and `zd`, disallowed
   in `tu` and Revision 0) and a Revision 2 Shielded Incoming Viewing Key
   (permitted in `uvi`, unassigned/reserved for UFVKs).
-* Define the `zpir` Revision 2 Unified Address prefix (`zpir` / `zpirtest` /
-  `zpirregtest`) for shielded-only PIR-discoverable addresses carrying
+* Define the `zd` Revision 2 Unified Address prefix (`zd` / `zdtest` /
+  `zdregtest`) for shielded-only PIR-discoverable addresses carrying
   Typecode `0x05` as their sole non-Metadata Item.
-* Keep Typecode `0x05`'s binary encoding invariant across `zu` and `zpir`
+* Keep Typecode `0x05`'s binary encoding invariant across `zu` and `zd`
   (`1,612` bytes for `scheme 0x00`), leaving ZIP 316's `MUST-understand`
   Metadata range (`0xE3..=0xFC`) available for future incompatible discovery
-  tag versions on `zpir`.
+  tag versions on `zd`.
 * Enforce a sole non-Metadata Item rule on Typecode `0x05` in both Unified
   Addresses and Unified Incoming Viewing Keys so companion classical or
   transparent receivers cannot be attached while Revision 2 Metadata Items
@@ -217,11 +217,11 @@ quoted blocks below to reStructuredText matching `zips/zip-0316.rst`).
 ### Changes to "Revisions"
 
 In the **Revisions** section of ZIP 316 [^zip-0316], in the `addr_prefix` list
-defining Human-Readable Parts, add the `zpir` prefix for Revision 2:
+defining Human-Readable Parts, add the `zd` prefix for Revision 2:
 
-> * "`zpir`", if this is a shielded-only PIR-discovery UA from Revision 2
->   onward (Mainnet HRP `zpir`, Testnet HRP `zpirtest`, Regtest HRP
->   `zpirregtest`), following the same Revision 2 Bech32m case-handling rules
+> * "`zd`", if this is a shielded-only PIR-discovery UA from Revision 2
+>   onward (Mainnet HRP `zd`, Testnet HRP `zdtest`, Regtest HRP
+>   `zdregtest`), following the same Revision 2 Bech32m case-handling rules
 >   and 16-byte `F4Jumble` HRP zero-padding as `zu` and `tu`.
 
 ### Changes to "Encoding of Unified Addresses"
@@ -241,7 +241,7 @@ following subsection:
 >
 > A PQ Hybrid Ironwood Receiver Item has Typecode $\mathtt{0x05}$, is
 > classified as a Shielded Receiver, and has the same binary encoding in both
-> `zu` and `zpir` Unified Addresses, consisting of the following fields in order:
+> `zu` and `zd` Unified Addresses, consisting of the following fields in order:
 >
 > * $\mathtt{address} : \mathtt{byte[43]}$ — the 43-byte raw Ironwood payment
 >   address $\underline{\mathsf{d}} \mathbin{\|} \underline{\mathsf{pk\_d}}$,
@@ -259,24 +259,24 @@ following subsection:
 >
 > Producers MUST include Typecode $\mathtt{0x05}$ only as the sole
 > non-Metadata Item of a Revision 2 `zu` (`zu` / `zutest` / `zuregtest`) or
-> `zpir` (`zpir` / `zpirtest` / `zpirregtest`) Unified Address. Producers MUST
+> `zd` (`zd` / `zdtest` / `zdregtest`) Unified Address. Producers MUST
 > NOT include Typecode $\mathtt{0x05}$ in a Revision 0 (`u`) or Revision 2
 > `tu` Unified Address, MUST NOT include any Receiver other than Typecode
-> $\mathtt{0x05}$ in a `zpir` Unified Address, and MUST NOT combine Typecode
+> $\mathtt{0x05}$ in a `zd` Unified Address, and MUST NOT combine Typecode
 > $\mathtt{0x05}$ with any other non-Metadata Item (i.e., any Item whose
 > Typecode $t \neq \mathtt{0x05}$ lies outside ZIP 316's Metadata range
 > $\mathtt{0xC0..=0xFC}$, including transparent, Sapling, Orchard, PQ
 > transparent, Experimental $\mathtt{0xFFFA..=0xFFFF}$, or unrecognized
 > non-Metadata Items). Standard Revision 2 shielded-address Metadata Items
 > (such as Address Expiry $\mathtt{0xE0}$ / $\mathtt{0xE1}$) MAY accompany
-> Typecode $\mathtt{0x05}$ in both `zu` and `zpir` Unified Addresses.
+> Typecode $\mathtt{0x05}$ in both `zu` and `zd` Unified Addresses.
 >
 > Stateful wallet Producers managing an account with a shared
 > $(\underline{\mathsf{dk}}_{\mathsf{ext}}, \underline{\mathsf{ivk}}_{\mathsf{ext}})$
 > MUST allocate external diversifier indices $j$ from a single persisted
-> monotonic counter shared across `zu`, `zpir`, and classical issuance, and
+> monotonic counter shared across `zu`, `zd`, and classical issuance, and
 > MUST NOT reuse a diversifier index $j$ across classical Unified Addresses,
-> `zu` Typecode $\mathtt{0x05}$ Unified Addresses, and `zpir` Typecode
+> `zu` Typecode $\mathtt{0x05}$ Unified Addresses, and `zd` Typecode
 > $\mathtt{0x05}$ Unified Addresses for that account (advancing to the next
 > unused index $j$ whenever the user switches scanning mode).
 >
@@ -287,17 +287,17 @@ following subsection:
 >   $\mathtt{0x05}$ ($\mathtt{scheme} = \mathtt{0x00}$), conforming Senders
 >   MUST apply the unlinkable non-discovery mode of [^hybrid-mlkem1024]
 >   (filling the 32-byte tag slot with fresh uniform CSPRNG bytes).
-> * When paying a valid `zpir` Unified Address containing Typecode
+> * When paying a valid `zd` Unified Address containing Typecode
 >   $\mathtt{0x05}$ ($\mathtt{scheme} = \mathtt{0x00}$) with no discovery
 >   versioning Metadata Item, conforming Senders MUST apply the v1 PIR
 >   discovery-tag mode of [^hybrid-mlkem1024] (emitting `tag_c` when bilateral
 >   channel state exists, or `tag_0` on first contact or stateless fallback).
-> * Any future incompatible discovery-tag protocol on `zpir` MUST be signaled
+> * Any future incompatible discovery-tag protocol on `zd` MUST be signaled
 >   by attaching a `MUST-understand` Metadata Item (from $\mathtt{0xE3..=0xFC}$)
->   so Senders supporting only v1 `zpir` automatically reject the address per
+>   so Senders supporting only v1 `zd` automatically reject the address per
 >   ZIP 316 rather than emitting incompatible discovery tags.
 >
-> Consumers that recognize Typecode $\mathtt{0x05}$ or the `zpir` prefix MUST
+> Consumers that recognize Typecode $\mathtt{0x05}$ or the `zd` prefix MUST
 > reject the entire Unified Address if any of the following hold:
 >
 > * Typecode $\mathtt{0x05}$ appears alongside any other non-Metadata Item
@@ -306,7 +306,7 @@ following subsection:
 >   non-Metadata Typecodes);
 > * Typecode $\mathtt{0x05}$ appears in a Revision 0 (`u`) or Revision 2 `tu`
 >   Unified Address;
-> * A `zpir` Unified Address does not contain Typecode $\mathtt{0x05}$ as its
+> * A `zd` Unified Address does not contain Typecode $\mathtt{0x05}$ as its
 >   sole non-Metadata Item, or contains any transparent Receiver or
 >   unrecognized `MUST-understand` Metadata Item;
 > * $\mathtt{length} < 44$;
@@ -321,9 +321,9 @@ following subsection:
 >   or $\underline{\mathsf{ek}}$ fails the FIPS 203 § 7.2 [^fips-203] and
 >   non-degeneracy validation defined normatively in [^hybrid-mlkem1024]).
 >
-> Consumer APIs MUST preserve the `zu` vs. `zpir` prefix distinction alongside
+> Consumer APIs MUST preserve the `zu` vs. `zd` prefix distinction alongside
 > a decoded Typecode $\mathtt{0x05}$ Receiver so Senders cannot silently drop
-> `zpir` discovery mode, and MUST NOT expose the inner $\mathtt{address}$
+> `zd` discovery mode, and MUST NOT expose the inner $\mathtt{address}$
 > ($\underline{\mathsf{d}} \mathbin{\|} \underline{\mathsf{pk\_d}}$) of a
 > Typecode $\mathtt{0x05}$ Item as a standalone classical Receiver. Low-level
 > structural wire codecs (such as address-parsing libraries without curve or
@@ -332,7 +332,7 @@ following subsection:
 > payable.
 >
 > Generic UA parsing, re-encoding, and address-storage libraries that recognize
-> Typecode $\mathtt{0x05}$ MUST NOT reject a `zu` or `zpir` Unified Address
+> Typecode $\mathtt{0x05}$ MUST NOT reject a `zu` or `zd` Unified Address
 > solely because $\mathtt{scheme}$ is unrecognized (not assigned in *Typecode
 > `0x05` Scheme Sub-Registry*): they MUST preserve the full Item bytes and HRP
 > verbatim without imposing a scheme-specific length on $\mathtt{scheme\_data}$
@@ -344,7 +344,7 @@ following subsection:
 > limits). Senders MUST refuse to pay any rejected Unified Address or any
 > Typecode $\mathtt{0x05}$ Receiver with an unrecognized $\mathtt{scheme}$, and
 > MUST NOT fall back to a different scheme, to random tag bytes on a rejected
-> `zpir` address, or to classical ECDH-only delivery.
+> `zd` address, or to classical ECDH-only delivery.
 
 ### Changes to "Encoding of Unified Full/Incoming Viewing Keys"
 
@@ -448,13 +448,13 @@ for Revision 2 `zu` addresses:
 
 > * In this revision, Producers MUST include Typecode $\mathtt{0x05}$ (`PQ
 >   Hybrid Ironwood`) only as the sole non-Metadata Item of a Revision 2
->   Unified Address (`zu` or `zpir`) or a Revision 2 Unified Incoming Viewing
+>   Unified Address (`zu` or `zd`) or a Revision 2 Unified Incoming Viewing
 >   Key (`uvi`), and MUST NOT include any Receiver other than Typecode
->   $\mathtt{0x05}$ in a `zpir` Unified Address. Standard Revision 2 Metadata
+>   $\mathtt{0x05}$ in a `zd` Unified Address. Standard Revision 2 Metadata
 >   Items permitted for shielded addresses or viewing keys (such as `0xC0` in
->   `uvi`, and `0xE0` / `0xE1` in `zu` or `zpir`) MAY accompany Typecode
+>   `uvi`, and `0xE0` / `0xE1` in `zu` or `zd`) MAY accompany Typecode
 >   $\mathtt{0x05}$. Consumers that recognize Typecode $\mathtt{0x05}$ or the
->   `zpir` prefix MUST reject any Unified Address or UIVK that combines
+>   `zd` prefix MUST reject any Unified Address or UIVK that combines
 >   Typecode $\mathtt{0x05}$ with any other non-Metadata Item (any Item with
 >   Typecode $t \neq \mathtt{0x05}$ outside $\mathtt{0xC0..=0xFC}$, including
 >   Experimental Typecodes $\mathtt{0xFFFA..=0xFFFF}$).
@@ -465,19 +465,19 @@ In the **Typecode Registry** section of ZIP 316 [^zip-0316], add a paragraph
 immediately after the guiding-principle paragraphs for `zu` and `tu`
 addresses:
 
-> A `zpir` address is a shielded-only Revision 2 Unified Address that
+> A `zd` address is a shielded-only Revision 2 Unified Address that
 > prohibits transparent Receivers while signaling that Senders emit opt-in
 > PIR discovery tags (`tag_0` / `tag_c`) per [^hybrid-mlkem1024]. Although
 > amounts, memos, and spend graphs remain fully shielded, a user giving out a
-> `zpir` address should recognize that repeated first-contact or stateless
+> `zd` address should recognize that repeated first-contact or stateless
 > payments to the same address may be linked on-chain via static `tag_0`.
 
 Update the **Typecode Registry** table of ZIP 316 [^zip-0316] to add the
-`R2 zpir` column and register Typecode `0x05`:
+`R2 zd` column and register Typecode `0x05`:
 
 ```text
   +-------------------+--------------------------------------+----+--------+---------+--------+
-  | Typecode          | Description                          | R0 | R2 zu  | R2 zpir | R2 tu  |
+  | Typecode          | Description                          | R0 | R2 zu  | R2 zd   | R2 tu  |
   +===================+======================================+====+========+=========+========+
   | 0x00              | Transparent P2PKH                    | ✅ | ❌     | ❌      | ✅     |
   +-------------------+--------------------------------------+----+--------+---------+--------+
@@ -518,7 +518,7 @@ Update the **Typecode Registry** table of ZIP 316 [^zip-0316] to add the
 and add footnote `[6]` below footnote `[5]`:
 
 > `[6]` Shielded Receiver / Shielded Incoming Viewing Key permitted only as
-> the sole non-Metadata Item of a Revision 2 `zu` or `zpir` Unified Address
+> the sole non-Metadata Item of a Revision 2 `zu` or `zd` Unified Address
 > or Revision 2 `uvi` UIVK (reserved/unassigned in UFVKs). See *PQ Hybrid
 > Ironwood Receiver Items*, *PQ Hybrid Ironwood Viewing Key Items*, *Typecode
 > `0x05` Scheme Sub-Registry*, and [^hybrid-mlkem1024].
@@ -530,7 +530,7 @@ Internal Keys*), add the following subsection:
 >
 > The 1-byte `scheme` field local to Typecode `0x05` is governed as follows:
 >
-> | `scheme` | Name | Receiver Length (`zu` and `zpir`) | UIVK Length | Defining Specification |
+> | `scheme` | Name | Receiver Length (`zu` and `zd`) | UIVK Length | Defining Specification |
 > | --- | --- | ---: | ---: | --- |
 > | `0x00` | Inline ML-KEM-1024 | `1,612` B | `97` B | [^hybrid-mlkem1024] |
 > | `0x01..=0xFF` | Unassigned / Reserved | Scheme-defined ($\ge 44$ B) | Scheme-defined ($\ge 30$ B) | Future `2xxx` Update ZIPs |
@@ -540,10 +540,10 @@ Internal Keys*), add the following subsection:
 > Producers MUST use only `scheme` values assigned in this table. Any
 > `2xxx` Update ZIP assigning a new `scheme` under Typecode `0x05` MUST
 > specify its exact Pallas-hybrid Receiver length ($\ge 44$ B, invariant
-> across `zu` and `zpir`) and validation rules, its UIVK length ($\ge 30$ B if
+> across `zu` and `zd`) and validation rules, its UIVK length ($\ge 30$ B if
 > defined) and validation rules, Pallas diversifier separation and
 > cryptographic domain separation committing to the `scheme` byte, whether the
-> scheme is permitted in `zpir` addresses, and conformance with ZIP 316's `zu`
+> scheme is permitted in `zd` addresses, and conformance with ZIP 316's `zu`
 > on-chain indistinguishability invariant (including identical Variant 1
 > on-chain payload length and framing across `zu`-eligible schemes).
 
@@ -574,14 +574,14 @@ In the **Deriving a Unified Address from a UIVK** section of ZIP 316
 >     fail (returning $\bot$).
 >   * The caller selects whether to derive a standard shielded-only address
 >     (`uvi` $\to$ `zu`, `uvitest` $\to$ `zutest`, `uviregtest` $\to$
->     `zuregtest`) or a PIR-discovery address (`uvi` $\to$ `zpir`, `uvitest`
->     $\to$ `zpirtest`, `uviregtest` $\to$ `zpirregtest`) matching the wallet's
+>     `zuregtest`) or a PIR-discovery address (`uvi` $\to$ `zd`, `uvitest`
+>     $\to$ `zdtest`, `uviregtest` $\to$ `zdregtest`) matching the wallet's
 >     configured scanning mode. UVK-only Metadata Items (such as
 >     $\mathtt{0xC0}$) MUST NOT be copied into derived Unified Addresses.
 >     Watch-only wallets using PIR-only scanning SHOULD warn users that
 >     deposits sent to `zu` (random-tag) addresses are not discoverable by PIR
 >     tag lookup alone, and stateful watch-only wallets MUST NOT issue the same
->     diversifier index $j$ as both `zu` and `zpir`.
+>     diversifier index $j$ as both `zu` and `zd`.
 >   * For $\mathtt{scheme} = \mathtt{0x00}$, derive
 >     $(\underline{\mathsf{d}}_{0,j}, \underline{\mathsf{pk\_d}}_{0,j}, \underline{\mathsf{ek}}_{0,j})$
 >     from $(\underline{\mathsf{dk}}_{\mathsf{ext}}, \underline{\mathsf{ivk}}_{\mathsf{ext}}, \underline{\mathsf{kem\_ivk\_root}}_{0}, j)$
@@ -590,13 +590,13 @@ In the **Deriving a Unified Address from a UIVK** section of ZIP 316
 >     ZIP 316 diversifier-skipping rules; otherwise emit Typecode
 >     $\mathtt{0x05}$ with payload
 >     $\underline{\mathsf{d}}_{0,j} \mathbin{\|} \underline{\mathsf{pk\_d}}_{0,j} \mathbin{\|} \mathtt{0x00} \mathbin{\|} \underline{\mathsf{ek}}_{0,j}$
->     under the selected `zu` or `zpir` HRP.
+>     under the selected `zu` or `zd` HRP.
 
 ### Changes to "Changelog" and "References"
 
 Upon transition to `Proposed` status, the ZIP Editors update `Last-Updated` in
 the preamble of `zips/zip-0316.rst`, append a dated entry to `Changelog`
-summarizing Typecode `0x05` and the `zpir` prefix, add reference entries for
+summarizing Typecode `0x05` and the `zd` prefix, add reference entries for
 this ZIP, `[^fips-203]`, and `[^hybrid-mlkem1024]` to `References`, and map
 the protocol references above (`[^protocol-orchard-addr]`,
 `[^protocol-orchard-ivk]`, `[^protocol-orchard-keys]`, `[^zip-0032]`) to
@@ -605,7 +605,7 @@ ZIP 316's existing rST reference anchors.
 
 # Rationale
 
-## Rationale for a dedicated `zpir` prefix instead of `zu` flags or `tu` + Metadata
+## Rationale for a dedicated `zd` prefix instead of `zu` flags or `tu` + Metadata
 
 ZIP 316 Revision 2 forbids on-chain distinguishability inside `zu` addresses,
 which rules out carrying static first-contact `tag_0` opt-in inside `zu`.
@@ -615,25 +615,25 @@ confusion because Zcash users associate `t` prefixes with unshielded
 transparent value transfers, whereas PIR-discovery Ironwood payments keep
 amounts, memos, and spend graphs fully shielded.
 
-Introducing a dedicated `zpir` Revision 2 prefix (`zpir` / `zpirtest` /
-`zpirregtest`) solves both problems cleanly:
+Introducing a dedicated `zd` Revision 2 prefix (`zd` / `zdtest` /
+`zdregtest`) solves both problems cleanly:
 
 1. Standard hybrid `zu1...` addresses satisfy ZIP 316's `zu` privacy invariant
    with no exception.
 2. Users visually distinguish all three privacy tiers at a glance (`zu` = full
-   shielded privacy, `zpir` = shielded with discoverable on-chain tag, `tu` =
+   shielded privacy, `zd` = shielded with discoverable on-chain tag, `tu` =
    transparent-capable), making donation and public-address privacy warnings
    straightforward to explain in wallet UIs.
-3. Any deployed Revision 2 Sender unaware of `zpir` fails closed immediately on
+3. Any deployed Revision 2 Sender unaware of `zd` fails closed immediately on
    `UnknownPrefix` instead of silently omitting `tag_0`—and because no legacy
-   Sender can pay a `0x05`-only address anyway, adding `zpir` alongside `0x05`
+   Sender can pay a `0x05`-only address anyway, adding `zd` alongside `0x05`
    imposes negligible additional sender-adoption friction.
 4. Keeping Typecode `0x05` binary-invariant at `1,612` bytes across both `zu`
-   and `zpir` (rather than adding an HRP-dependent 1-byte `flags` field inside
-   `0x05` for `zpir`) preserves ZIP 316's principle that a Typecode's binary
+   and `zd` (rather than adding an HRP-dependent 1-byte `flags` field inside
+   `0x05` for `zd`) preserves ZIP 316's principle that a Typecode's binary
    encoding is self-contained and independent of the outer HRP. Future
-   incompatible discovery-tag versions on `zpir` can attach a `MUST-understand`
-   Metadata Item (`0xE3..=0xFC`), causing v1 `zpir` Senders to fail closed
+   incompatible discovery-tag versions on `zd` can attach a `MUST-understand`
+   Metadata Item (`0xE3..=0xFC`), causing v1 `zd` Senders to fail closed
    without touching Typecode `0x05`'s `scheme` byte.
 
 ## Rationale for the Pallas-hybrid `address || scheme || scheme_data` envelope
@@ -666,20 +666,20 @@ A `scheme 0x00` Receiver Item encodes a 1-byte typecode (`0x05`), a 3-byte
 `compactSize` length (`FD 4C 06` for `1,612`), `1,612` payload bytes, and 16
 bytes of HRP padding (`1,632` unjumbled bytes), well within ZIP 316's
 `F4Jumble` bounds ($48 \le 1{,}632 \le 4{,}194{,}368$; all HRPs including
-`zpirregtest` at 11 bytes fit within the 16-byte HRP padding field). The
-resulting Bech32m strings are `2,621` chars (`zu1...`), `2,625` (`zutest1...`),
-`2,628` (`zuregtest1...`), `2,623` (`zpir1...`), `2,627` (`zpirtest1...`), and
-`2,630` (`zpirregtest1...`); a 97-byte UIVK encodes to `194`–`201` chars (`115`
+`zuregtest` and `zdregtest` at 9 bytes fit within the 16-byte HRP padding
+field). The resulting Bech32m strings are `2,621` chars (`zu1...`, `zd1...`),
+`2,625` (`zutest1...`, `zdtest1...`), and `2,628` (`zuregtest1...`,
+`zdregtest1...`); a 97-byte UIVK encodes to `194`–`201` chars (`115`
 unjumbled bytes; enforcing `length >= 30` guarantees even unrecognized
 sole-item UIVK schemes satisfy $1 + 1 + 30 + 16 = 48$).
 
-Because `2,621`–`2,623` lowercase characters exceed ISO/IEC 18004 QR Version 40
-at ECC-M/Q/H—and ZIP 321 payment URIs carrying a `zpir1...` address plus a
-512-byte memo (~`3,336` bytes) exceed QR Version 40 Byte mode even at ECC-L
+Because `2,621` lowercase characters exceed ISO/IEC 18004 QR Version 40
+at ECC-M/Q/H—and ZIP 321 payment URIs carrying a `zd1...` address plus a
+512-byte memo (~`3,334` bytes) exceed QR Version 40 Byte mode even at ECC-L
 (`2,953` bytes), while Bech32m loses guaranteed multi-error detection past
 1,023 characters—wallets and exchanges should use multi-part animated QR
 transport, NFC, deep links, or clipboard transfer (with uppercase alphanumeric
-`ZU1...` / `ZPIR1...` as a fallback only for bare addresses), allocate at
+`ZU1...` / `ZD1...` as a fallback only for bare addresses), allocate at
 least 4 KB for address storage columns, and verify multi-byte `compactSize`
 parsing. Watch-only scanners importing a `0x05` UIVK without `0xC0` (or with a
 birthday height predating Ironwood activation) should clamp scanning to at
@@ -693,7 +693,7 @@ This Update ZIP specifies wallet address and viewing-key encoding rules and
 requires no consensus network upgrade. Affected ecosystem components and
 adoption targets include `zcash_address`, `zcash_keys`, `zcash_client_backend`,
 `zcash-light-client-ffi`, `ZcashLightClientKit`, `zcash-android-wallet-sdk`,
-exchanges, and hardware signers, adopting Typecode `0x05` and the `zpir`
+exchanges, and hardware signers, adopting Typecode `0x05` and the `zd`
 prefix alongside Hybrid ML-KEM-1024 Note Encryption for Ironwood
 [^hybrid-mlkem1024] following activation of Opaque Output Payloads for Ironwood
 [^opaque-payloads]. Wallets should gate default Mainnet Typecode `0x05` address
@@ -702,34 +702,34 @@ unpayable addresses.
 
 While this ZIP remains in `Draft` status, experimental Mainnet prototypes
 should use ZIP 316's experimental Typecode range (`0xFFFA..=0xFFFF`) rather
-than unassigned `0x05`; feature-flagged `0x05` / `zpir` prototypes should be
+than unassigned `0x05`; feature-flagged `0x05` / `zd` prototypes should be
 restricted to Testnet, Regtest, and devnets until `Proposed`.
 
 
 # Reference implementation
 
-* Typecode `0x05` and `zpir` / `zpirtest` / `zpirregtest` address and UIVK
-  encoding/parsing implementation: `zakura-core/common` pull request #1514
-  (`crates/zcash_address/src/kind/unified/hybrid.rs`) and
-  `zakura-core/wallet-libraries` pull request #785 (`docs/hybrid-delivery.md`
-  [^hybrid-delivery]). Note that `zakura-core/common` pull request #1519 and
-  `zakura-core/wallet-libraries` pull request #788 also explore an
-  HRP-dependent 1-byte `flags` field (`1,613` bytes in `zpir`), whereas this
-  specification keeps Typecode `0x05` invariant at `1,612` bytes across `zu`
-  and `zpir` and delegates future `zpir` tag versioning to ZIP 316's
-  `MUST-understand` Metadata range.
+* Typecode `0x05` and `zd` / `zdtest` / `zdregtest` address and UIVK
+  encoding/parsing implementation: `zakura-core/common` pull requests #1514
+  and #1519 (`crates/zcash_address/src/kind/unified/hybrid.rs`) and
+  `zakura-core/wallet-libraries` pull requests #785 and #788
+  (`docs/hybrid-delivery.md` [^hybrid-delivery]). Note that
+  `zakura-core/common` pull request #1519 and `zakura-core/wallet-libraries`
+  pull request #788 also include an HRP-dependent 1-byte `flags` field
+  (`1,613` bytes in `zd`), whereas this specification keeps Typecode `0x05`
+  invariant at `1,612` bytes across `zu` and `zd` and delegates future `zd`
+  tag versioning to ZIP 316's `MUST-understand` Metadata range.
 
 
 # Open Issues
 
-* **ZIP 316 Revision labeling and `zpir` HRP acceptance.** Confirm with the
-  ZIP 316 Editors whether adding `zpir` / `zpirtest` / `zpirregtest` should
+* **ZIP 316 Revision labeling and `zd` HRP acceptance.** Confirm with the
+  ZIP 316 Editors whether adding `zd` / `zdtest` / `zdregtest` should
   be applied as an opt-in extension to Revision 2 (as specified above) or
-  numbered as ZIP 316 Revision 3, and confirm the final prefix string (`zpir`
-  vs. a 2-letter alternative such as `zd`).
-* **Reconciling `zpir` versioning (`1,612` B + `MUST-understand` Metadata vs. `1,613` B `flags` byte).**
+  numbered as ZIP 316 Revision 3, and confirm the final prefix string (`zd` /
+  `zdtest` / `zdregtest`).
+* **Reconciling `zd` versioning (`1,612` B + `MUST-understand` Metadata vs. `1,613` B `flags` byte).**
   Reconcile `zakura-core/common` pull request #1519 and
-  `zakura-core/wallet-libraries` pull request #788 (`1,613`-byte `zpir` item
+  `zakura-core/wallet-libraries` pull request #788 (`1,613`-byte `zd` item
   with inline `flags = 0x00`, rejecting all metadata) with this ZIP's
   invariant `1,612`-byte Typecode `0x05` item + future `MUST-understand`
   Metadata versioning before `Proposed`.
@@ -743,7 +743,7 @@ restricted to Testnet, Regtest, and devnets until `Proposed`.
   specs, (2) complete and cite an independent security review of both this ZIP
   and [^hybrid-mlkem1024] (including classical/QROM proofs, Zcash 125-bit
   margins, and Kemeleon indistinguishability/constant-time bounds), (3) add
-  reproducible positive and negative `zu`/`zpir`/`uvi`/derivation/boundary
+  reproducible positive and negative `zu`/`zd`/`uvi`/derivation/boundary
   test vectors in `zcash-test-vectors`, and (4) assign a `2xxx` ZIP number and
   verify exact `zips/zip-0316.rst` footnote numbering (`[6]`) and `Changelog`
   edits against `main`.
