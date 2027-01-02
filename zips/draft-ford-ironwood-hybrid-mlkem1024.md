@@ -876,10 +876,91 @@ without stored state uses the 10-address recovery gap window aligned with ZIP
 
 Sharing a single ML-KEM-1024 key per account would avoid the recovery gap
 window and keep blind scanning to one decapsulation per output, but would link
-all receivers belonging to the same account. A natively diversifiable scheme
-such as Xiphos [^full-pq-privacy] achieves unlinkable receivers with flat
-scanning cost and stateless restore, and can be adopted inside the same
-1,690-byte payload format once standardized.
+all receivers belonging to the same account.
+
+## Why per-diversifier ML-KEM-1024 instead of native PQ diversification
+
+A natively diversifiable post-quantum KEM such as Xiphos [^xiphos]
+[^full-pq-privacy] allows a single secret key to trial-decrypt outputs across
+an unbounded set of unlinkable addresses in constant work per output,
+preserving stateless seed restoration and sparse time-based diversifier
+indices. That advantage, however, optimizes linear trial decryption—a sync
+model that does not scale to post-quantum Zcash regardless of the KEM.
+Post-quantum ciphertexts (`~1.1–1.7 KB` per output, roughly `7×–11×` the
+`148`-byte compact Orchard action) hit mobile bandwidth limits even for a
+single key ($K = 1$). Because Xiphos cannot safely use 52-byte compact
+prefixes without turning full-transaction fetches into a KEM decryption
+oracle, linear scanning downloads over `5 GB/month` at `100,000` outputs/day
+under either ML-KEM-1024 (`~5.5 GB/month`) or Xiphos (`~5.2–6.4 GB/month`).
+Long-term Zcash sync architectures already move wallets away from chain-wide
+linear trial decryption—toward Ironwood Discovery PIR [^payment-discovery] now
+and out-of-band oblivious sync in Tachyon—where a `~39.4 KiB` warm Discovery
+PIR query per `2,048`-output span crosses over linear scanning around
+`50–84` outputs/day even for a single address.
+
+Once wallets transition to tag-indexed PIR, native diversification no longer
+delivers the property it was designed for. Randomized post-quantum ciphertexts
+carry no predictable lookup bits for an untrusted PIR server, so sublinear
+discovery still requires per-address discovery tags (`tag_0` and `tag_c`) and
+sequential index tracking rather than sparse Unix-timestamp indices
+($\approx 1.8 \times 10^9$), whether the underlying KEM is ML-KEM-1024 or
+Xiphos. The practical operational cost of per-diversifier keys—maintaining a
+persisted sequential address counter and restoring via a gap window
+($W_{\text{external}} = 10$)—is also already specified in ZIP 333 [^zip-0333]
+for post-quantum transparent receivers (ZIP 273 [^zip-0273]).
+
+Against that narrow benefit, native diversification carries a substantial and
+asymmetric security cost. This is not an objection to Module-LWR itself, which
+has over a decade of public cryptanalysis through Saber and comparable
+Core-SVP justification to Module-LWE. Rather, native diversification does not
+reduce cleanly to standard single-key Module-LWR or standard Fujisaki–Okamoto
+(FO) KEM-DEM composition. Reusing one secret vector across $M$ diversified
+matrices shifts the hardness assumption from single-key Module-LWR
+(`768`–`1,024` samples) to roughly $10^9$-sample multi-key Decision-MLWR at
+$M = 10^6$, and even at an `8×` larger rounding ratio (Kopis-1280)
+Lean-checked MLWE-to-MLWR key-recovery reductions fall below 128-bit
+post-quantum security by just $M = 2$ keys [^mlwr-reductions]. Sharing one
+secret also magnifies decryption-failure risk: in lattice KEMs, decryption
+failures can leak secret-key information under chosen-ciphertext attacks, so
+every failure across all $M$ diversified addresses attacks the same account
+secret rather than being isolated to a single key. More fundamentally, because
+the recipient does not know the diversifier `d` before decapsulating, Xiphos
+omits the public-key hash from its key derivation and inverts FO validation,
+passing a provisional key into the wallet's AEAD closure *before*
+re-encryption checks `c == c'`. External Lean 4 formal verification of Xiphos
+[^xiphos-fv] [^mlwr-reductions] has machine-checked classical random-oracle
+security only under a restricted selective-challenge model, while full
+adaptive chosen-ciphertext security and an end-to-end quantum random-oracle
+(QROM) IND-CCA2 proof remain open.
+
+Even if those open proof obligations were closed, inverted FO permanently
+couples KEM key safety to every wallet's AEAD implementation and execution
+environment. Even with deferred note-check ordering (U-12 in
+[^xiphos-prototype]), the AEAD decryption step must still run *before* the
+re-encryption check `c == c'` in order to recover the diversifier `d`. Any
+timing or microarchitectural side channel before that check—including
+microarchitectural timing leaks observed on Apple Silicon without
+data-independent timing controls (such as ARM `DIT`) even in branchless code
+[^xiphos-fv]—turns decapsulation into a plaintext-checking oracle against the
+shared account secret. By contrast, FIPS 203 ML-KEM-1024 [^fips-203] completes
+FO validation strictly before releasing `ss`, confining constant-time and
+hardware timing requirements to audited KEM and Kemeleon libraries while
+keeping wallet AEAD, note parsing, and application code completely post-FO
+across mobile, desktop, web, and hardware signers.
+
+Finally, when evaluated on the same independent-key footing (without native
+diversification), ML-KEM-1024 with Kemeleon matches or outperforms Kopis-1024
+in multi-key linear scanning while using roughly half the in-memory scanning
+state per key, and rests on a finalized NIST standard. Choosing ML-KEM-1024
+(`scheme 0x00`) first also creates no consensus or on-chain transport lock-in:
+both Xiphos-768 (`1,088`-byte ciphertexts) and Xiphos-1024 (`1,472`-byte
+ciphertexts) fit inside the same `1,690`-byte opaque output payload and ZIP 316
+Typecode `0x05` envelope. If the open proof obligations and cross-wallet
+constant-time requirements for native diversification are resolved in the
+future, wallets can adopt a diversifiable scheme as a new `scheme` under
+Typecode `0x05` with no consensus changes—whereas shipping a novel inverted-FO
+construction before its adaptive and QROM security is established cannot be
+undone for notes already recorded on chain.
 
 ## Kemeleon § 5.1 rejection sampling
 
@@ -1179,6 +1260,8 @@ required.
 
 [^zip-0248]: [ZIP 248: Extensible Transaction Format](zip-0248.rst)
 
+[^zip-0273]: [ZIP 273: Post-Quantum Transparent Outputs](zip-0273.md)
+
 [^zip-0274]: [ZIP 274: Bonsai: A Post-Quantum Transparent Signature Scheme](zip-0274.md)
 
 [^zip-0307]: [ZIP 307: Light Client Protocol for Payment Detection](zip-0307.rst)
@@ -1206,5 +1289,11 @@ required.
 [^full-pq-privacy]: [Draft ZIP: Full Post-Quantum Privacy. Jack Grigg. Branch draft-str4d-full-pq-privacy of zcash/zips.](https://github.com/zcash/zips/tree/draft-str4d-full-pq-privacy)
 
 [^xiphos]: [Draft ZIP: Xiphos: Diversifiable Kopis. Jack Grigg. Branch draft-str4d-full-pq-privacy of zcash/zips.](https://github.com/zcash/zips/tree/draft-str4d-full-pq-privacy)
+
+[^xiphos-prototype]: [Berik Tassuly. Xiphos Zcash Prototype (`beriktassuly/xiphos-zcash-prototype`, commit `e990d643`, `FINDINGS.md` U-12 and `crates/xiphos-zcash/src/deferred.rs`).](https://github.com/beriktassuly/xiphos-zcash-prototype/tree/e990d6431d3440000370705faacd64a818bf05f7)
+
+[^xiphos-fv]: [Lean 4 Formal Verification and Apple Silicon Constant-Time Audit of Xiphos (`zcashlabs/xiphos-fv`, commit `fda12d2`, 2026-12-30; non-peer-reviewed analysis repository).](https://github.com/zcashlabs/xiphos-fv/tree/fda12d297b0cff405f16c455d17ad0119f08fc96)
+
+[^mlwr-reductions]: [MLWE-to-MLWR Reductions, Barriers, and Kopis-1280 Parameter Findings (`distractedm1nd/mlwr-reductions`, commit `e73d4f9`, 2026-12-29; non-peer-reviewed analysis repository).](https://github.com/distractedm1nd/mlwr-reductions/tree/e73d4f9c6b918185798f59c105d393afdea60b34)
 
 [^hybrid-delivery]: [Hybrid note delivery (experimental) and test vectors (`docs/hybrid-delivery.md`, `docs/hybrid-delivery-vectors.json`). `zakura-core/wallet-libraries` (`main`).](https://github.com/zakura-core/wallet-libraries/blob/main/docs/hybrid-delivery.md)
